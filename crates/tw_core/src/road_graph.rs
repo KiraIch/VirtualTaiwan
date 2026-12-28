@@ -59,7 +59,7 @@ pub struct RoadGraph {
     pub nodes: Vec<RoadNode>,
     pub edges: Vec<RoadEdge>,
     pub outgoing: Vec<Vec<usize>>,
-    node_lookup: HashMap<(i64, i64), usize>,
+    node_lookup: HashMap<(i64, i64, i64, u8), usize>,
 }
 
 impl RoadGraph {
@@ -120,14 +120,22 @@ impl RoadGraph {
                 }
                 ex.profile[cursor][2]
             };
+            let is_link = extra.is_some_and(|e| e.is_link);
+            let grade_tag: u8 = if extra.is_some() && road.road_class == RoadClass::Motorway && !is_link {
+                1
+            } else {
+                0
+            };
             let mut z0 = height_at(road.centerline[0]);
             for seg in road.centerline.windows(2) {
                 let z1 = height_at(seg[1]);
                 let z = [std::mem::replace(&mut z0, z1), z1];
                 let p0 = [ox + seg[0][0], oy + seg[0][1]];
                 let p1 = [ox + seg[1][0], oy + seg[1][1]];
-                let u = self.get_or_insert_node(p0);
-                let v = self.get_or_insert_node(p1);
+                let zb0 = if extra.is_some() { (z[0] / 3.5).round() as i64 } else { 0 };
+                let zb1 = if extra.is_some() { (z[1] / 3.5).round() as i64 } else { 0 };
+                let u = self.get_or_insert_node_graded(p0, zb0, grade_tag, is_link);
+                let v = self.get_or_insert_node_graded(p1, zb1, grade_tag, is_link);
                 if u == v {
                     continue;
                 }
@@ -170,7 +178,16 @@ impl RoadGraph {
 
         for isec in &tile.intersections {
             let pos = [ox + isec.position[0], oy + isec.position[1]];
-            let nid = self.get_or_insert_node(pos);
+            let z_isec = detail
+                .and_then(|d| {
+                    d.junctions
+                        .iter()
+                        .find(|j| (f64::from(j.pos[0]) - isec.position[0]).abs() + (f64::from(j.pos[1]) - isec.position[1]).abs() < 1.0)
+                        .map(|j| j.z)
+                })
+                .unwrap_or(0.0);
+            let zb = if detail.is_some() { (z_isec / 3.5).round() as i64 } else { 0 };
+            let nid = self.get_or_insert_node_graded(pos, zb, 0, false);
             let node = &mut self.nodes[nid];
             node.has_traffic_signal |= isec.has_traffic_signal;
             if isec.has_traffic_signal {
@@ -182,15 +199,25 @@ impl RoadGraph {
         }
     }
 
-    fn snap_key(pos: [f64; 2]) -> (i64, i64) {
+    fn snap_key(pos: [f64; 2], z_bucket: i64, grade_tag: u8) -> (i64, i64, i64, u8) {
         (
             (pos[0] * SNAP_SCALE).round() as i64,
             (pos[1] * SNAP_SCALE).round() as i64,
+            z_bucket,
+            grade_tag,
         )
     }
 
-    fn get_or_insert_node(&mut self, pos: [f64; 2]) -> usize {
-        let key = Self::snap_key(pos);
+    fn get_or_insert_node_graded(&mut self, pos: [f64; 2], z_bucket: i64, grade_tag: u8, is_link: bool) -> usize {
+        // Ramps (`is_link`) bridge motorways (grade 1) and surface streets (grade 0).
+        if is_link {
+            for tag in [1u8, 0u8] {
+                if let Some(&id) = self.node_lookup.get(&Self::snap_key(pos, z_bucket, tag)) {
+                    return id;
+                }
+            }
+        }
+        let key = Self::snap_key(pos, z_bucket, grade_tag);
         if let Some(&id) = self.node_lookup.get(&key) {
             return id;
         }

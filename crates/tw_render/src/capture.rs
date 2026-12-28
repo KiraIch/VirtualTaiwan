@@ -368,7 +368,7 @@ fn stage_effects(
     }
     if n + 25 == MEASURED_FRAMES && shot.extra.contains("dust") {
         if let Some((tf, ex)) = player.iter().next() {
-            landed.write(Landed { at: (tf.translation + tf.forward() * 1.6).with_y(ex.foot_y + 0.03), force: 1.0 });
+            landed.write(Landed { at: (tf.translation + tf.forward() * 1.6).with_y(ex.foot_y + 0.03), force: 1.0, mass_kg: 1.0 });
         }
     }
     if n + 60 == MEASURED_FRAMES && shot.extra.contains("fade") {

@@ -814,10 +814,17 @@ pub fn street_item(kind: tw_core::street_layout::ItemKind, variant: u8) -> Model
             }
         }
         K::TrafficSignal => {
-            b.column(Vec3::ZERO, [0.24, 0.24], 6.2, 7, 0.75, rgb([98, 104, 104]));
-            b.block(Vec3::new(-2.4, 6.0, 0.0), Vec3::new(4.8, 0.14, 0.14), 0.0, 1.0, rgb([98, 104, 104]));
-            b.block(Vec3::new(-4.1, 5.72, 0.0), Vec3::new(1.5, 0.52, 0.26), 0.0, 1.0, rgb([28, 32, 32]));
-            b.block(Vec3::new(0.0, 2.4, -0.2), Vec3::new(0.3, 0.66, 0.22), 0.0, 1.0, rgb([28, 32, 32]));
+            b.column(Vec3::ZERO, [0.26, 0.26], 6.2, 7, 0.75, rgb([98, 104, 104]));
+            b.block(Vec3::new(-2.4, 6.0, 0.0), Vec3::new(4.9, 0.16, 0.16), 0.0, 1.0, rgb([98, 104, 104]));
+            // High-contrast backboard + dark housing + top sun-visors for each vehicle lamp.
+            b.block(Vec3::new(-4.1, 5.66, 0.06), Vec3::new(1.76, 0.68, 0.06), 0.0, 1.0, rgb([232, 234, 230]));
+            b.block(Vec3::new(-4.1, 5.68, -0.02), Vec3::new(1.66, 0.58, 0.28), 0.0, 1.0, rgb([22, 26, 26]));
+            for x in [-4.58f32, -4.10, -3.62] {
+                b.block(Vec3::new(x, 6.17, -0.24), Vec3::new(0.42, 0.06, 0.24), 0.0, 1.0, rgb([20, 22, 24]));
+            }
+            // Larger pedestrian signal housing with top visor.
+            b.block(Vec3::new(0.0, 2.34, -0.21), Vec3::new(0.38, 0.80, 0.24), 0.0, 1.0, rgb([22, 26, 26]));
+            b.block(Vec3::new(0.0, 3.12, -0.34), Vec3::new(0.38, 0.05, 0.16), 0.0, 1.0, rgb([20, 22, 24]));
         }
         K::BusStop => {
             for x in [-1.8, 1.8] {
@@ -924,6 +931,141 @@ pub fn street_item(kind: tw_core::street_layout::ItemKind, variant: u8) -> Model
             b.column(Vec3::ZERO, [0.09, 0.09], 2.7, 6, 1.0, rgb([232, 120, 30]));
             b.block(Vec3::new(0.0, 2.3, -0.06), Vec3::new(0.76, 0.76, 0.08), 0.0, 1.0, rgb([232, 120, 30]));
             b.block(Vec3::new(0.0, 2.38, -0.11), Vec3::new(0.6, 0.6, 0.04), 0.0, 1.0, rgb([150, 176, 190]));
+        }
+        K::EtagGantry => {
+            let blue = rgb([36, 98, 168]);
+            b.column(Vec3::ZERO, [0.34, 0.34], 6.8, 6, 0.85, blue);
+            b.block(Vec3::new(0.0, 6.45, -4.6), Vec3::new(0.36, 0.48, 9.4), 0.0, 1.0, steel);
+            for z in [-2.6, -5.2, -7.8] {
+                b.block(Vec3::new(0.0, 6.1, z), Vec3::new(0.42, 0.32, 0.34), 0.0, 1.0, rgb([220, 224, 228]));
+                m.glow.block(Vec3::new(0.0, 5.9, z), Vec3::new(0.3, 0.06, 0.22), 0.0, 1.0, [0.25, 0.95, 1.0, 1.0]);
+            }
+        }
+        K::CmsBoard => {
+            b.column(Vec3::ZERO, [0.32, 0.32], 6.6, 6, 0.85, steel);
+            b.block(Vec3::new(0.0, 6.2, -4.2), Vec3::new(0.28, 0.28, 8.6), 0.0, 1.0, steel);
+            b.block(Vec3::new(0.0, 5.5, -5.4), Vec3::new(0.42, 1.55, 5.2), 0.0, 1.0, rgb([24, 28, 30]));
+            for y in [5.85, 5.45, 5.05] {
+                m.glow.block(Vec3::new(0.23, y, -5.4), Vec3::new(0.04, 0.14, 4.1), 0.0, 1.0, [1.0, 0.62, 0.08, 1.0]);
+                m.glow.block(Vec3::new(-0.23, y, -5.4), Vec3::new(0.04, 0.14, 4.1), 0.0, 1.0, [0.22, 0.96, 0.38, 1.0]);
+            }
+        }
+        K::KmPost => {
+            b.block(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.1, 0.9, 0.1), 0.0, 1.0, steel);
+            b.block(Vec3::new(0.0, 0.82, 0.0), Vec3::new(0.46, 0.56, 0.06), 0.0, 1.0, rgb([12, 122, 72]));
+            b.block(Vec3::new(0.0, 0.84, 0.04), Vec3::new(0.36, 0.24, 0.02), 0.0, 1.0, rgb([244, 246, 244]));
+        }
+        K::CrashBarrel => {
+            for (x, z) in [(0.0, 0.0), (-0.42, -0.78), (0.42, -0.78)] {
+                b.column(Vec3::new(x, 0.0, z), [0.58, 0.58], 0.95, 8, 1.0, rgb([238, 186, 22]));
+                b.column(Vec3::new(x, 0.34, z), [0.60, 0.60], 0.18, 8, 1.0, rgb([24, 24, 26]));
+                b.column(Vec3::new(x, 0.68, z), [0.60, 0.60], 0.16, 8, 1.0, rgb([24, 24, 26]));
+            }
+        }
+        K::HeightBar => {
+            let yel = rgb([236, 186, 24]);
+            b.column(Vec3::ZERO, [0.22, 0.22], 4.5, 6, 1.0, yel);
+            b.block(Vec3::new(0.0, 4.2, -3.4), Vec3::new(0.24, 0.34, 7.0), 0.0, 1.0, yel);
+            for z in [-1.2, -2.8, -4.4, -6.0] {
+                b.block(Vec3::new(0.0, 4.2, z), Vec3::new(0.27, 0.34, 0.55), 0.0, 1.0, rgb([24, 24, 26]));
+            }
+            // Overhead clearance caption plate ("4.2M") and twin amber portal warning beacons.
+            b.block(Vec3::new(0.16, 4.2, -3.4), Vec3::new(0.08, 0.56, 2.2), 0.0, 1.0, rgb([244, 246, 242]));
+            b.block(Vec3::new(0.21, 4.2, -3.4), Vec3::new(0.03, 0.42, 1.9), 0.0, 1.0, rgb([206, 36, 32]));
+            m.glow.block(Vec3::new(0.24, 4.2, -3.4), Vec3::new(0.02, 0.22, 1.4), 0.0, 1.0, [1.0, 0.94, 0.72, 1.0]);
+            for z in [-0.45, -6.35] {
+                m.glow.column(Vec3::new(0.0, 4.58, z), [0.26, 0.26], 0.28, 8, 1.0, [1.0, 0.68, 0.10, 1.0]);
+            }
+        }
+        K::TunnelLamp => {
+            b.block(Vec3::new(0.0, 4.25, -0.2), Vec3::new(0.18, 0.14, 0.55), 0.0, 1.0, steel);
+            m.glow.block(Vec3::new(0.0, 4.18, -0.25), Vec3::new(0.16, 0.06, 0.5), 0.0, 1.0, [1.0, 0.72, 0.22, 1.0]);
+        }
+        K::EmergencyBox => {
+            b.block(Vec3::new(0.0, 1.05, 0.0), Vec3::new(0.28, 0.92, 0.58), 0.0, 1.0, rgb([230, 118, 22]));
+            m.glow.block(Vec3::new(0.0, 1.98, 0.0), Vec3::new(0.12, 0.34, 0.44), 0.0, 1.0, [0.16, 0.98, 0.42, 1.0]);
+        }
+        K::RampMeter => {
+            b.column(Vec3::ZERO, [0.14, 0.14], 3.1, 6, 0.9, steel);
+            b.block(Vec3::new(0.0, 2.55, 0.0), Vec3::new(0.32, 0.62, 0.24), 0.0, 1.0, rgb([24, 26, 28]));
+            m.glow.block(Vec3::new(0.0, 2.72, -0.14), Vec3::new(0.18, 0.18, 0.04), 0.0, 1.0, [1.0, 0.18, 0.14, 1.0]);
+            m.glow.block(Vec3::new(0.0, 2.40, -0.14), Vec3::new(0.18, 0.18, 0.04), 0.0, 1.0, [0.18, 0.98, 0.32, 1.0]);
+        }
+        K::SpeedCam => {
+            b.column(Vec3::ZERO, [0.16, 0.16], 3.2, 6, 0.9, rgb([198, 202, 204]));
+            b.block(Vec3::new(0.0, 2.85, 0.0), Vec3::new(0.46, 0.64, 0.36), 0.0, 1.0, rgb([230, 232, 230]));
+            b.block(Vec3::new(0.0, 3.0, -0.20), Vec3::new(0.18, 0.18, 0.04), 0.0, 1.0, rgb([24, 26, 30]));
+            b.block(Vec3::new(0.0, 1.55, -0.1), Vec3::new(0.44, 0.44, 0.06), 0.0, 1.0, rgb([236, 186, 24]));
+        }
+        K::SteelPlate => {
+            b.block(Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.2, 0.03, 1.5), 0.0, 1.0, rgb([76, 80, 84]));
+            for z in [-0.55, 0.0, 0.55] {
+                b.block(Vec3::new(0.0, 0.03, z), Vec3::new(2.1, 0.015, 0.08), 0.0, 1.0, rgb([104, 108, 112]));
+            }
+        }
+        K::FuelPump => {
+            // Concrete pump island, twin CPC-style red/blue/white dispensers, canopy, and 92/95/98 price pylon.
+            let (concrete, red, blue, white) = (rgb([162, 162, 158]), rgb([206, 40, 36]), rgb([28, 86, 178]), rgb([238, 240, 242]));
+            b.block(Vec3::new(0.0, 0.0, 0.0), Vec3::new(5.6, 0.22, 1.35), 0.0, 1.0, concrete);
+            for x in [-1.45, 1.45] {
+                b.block(Vec3::new(x, 0.22, 0.0), Vec3::new(0.76, 1.75, 0.54), 0.0, 1.0, white);
+                b.block(Vec3::new(x, 1.52, 0.0), Vec3::new(0.79, 0.34, 0.57), 0.0, 1.0, if x < 0.0 { red } else { blue });
+                b.block(Vec3::new(x, 0.22, 0.0), Vec3::new(0.8, 0.28, 0.58), 0.0, 1.0, rgb(DARK));
+                m.glow.block(Vec3::new(x, 1.24, -0.28), Vec3::new(0.46, 0.22, 0.04), 0.0, 1.0, [0.95, 0.98, 0.85, 1.0]);
+                // Nozzle hose side loop.
+                b.block(Vec3::new(x + 0.44, 0.88, 0.0), Vec3::new(0.08, 0.72, 0.08), 0.0, 1.0, rgb(RUBBER));
+            }
+            // Twin canopy columns and illuminated roof fascia.
+            for x in [-2.35, 2.35] {
+                b.column(Vec3::new(x, 0.22, 0.0), [0.34, 0.34], 4.25, 6, 1.0, white);
+            }
+            b.block(Vec3::new(0.0, 4.45, 0.0), Vec3::new(7.4, 0.72, 4.4), 0.0, 1.0, white);
+            m.glow.block(Vec3::new(0.0, 4.62, -2.23), Vec3::new(7.2, 0.24, 0.05), 0.0, 1.0, [1.0, 0.22, 0.16, 1.0]);
+            m.glow.block(Vec3::new(0.0, 4.86, -2.23), Vec3::new(7.2, 0.16, 0.05), 0.0, 1.0, [0.16, 0.48, 1.0, 1.0]);
+            // Price totem pylon (92 / 95 / 98).
+            b.block(Vec3::new(3.9, 0.0, -0.8), Vec3::new(0.92, 4.1, 0.24), 0.0, 1.0, blue);
+            for (k, c) in [[0.2, 0.96, 0.36, 1.0], [1.0, 0.78, 0.16, 1.0], [1.0, 0.22, 0.18, 1.0]].into_iter().enumerate() {
+                m.glow.block(Vec3::new(3.9, 1.85 + k as f32 * 0.65, -0.94), Vec3::new(0.68, 0.36, 0.04), 0.0, 1.0, c);
+            }
+        }
+        K::BatterySwap => {
+            // GoStation-style dark charcoal cabinet with glowing green battery slot grid.
+            b.block(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.55, 1.85, 0.62), 0.0, 1.0, rgb([36, 40, 42]));
+            m.glow.block(Vec3::new(0.0, 1.66, -0.32), Vec3::new(1.36, 0.18, 0.04), 0.0, 1.0, [0.22, 0.96, 0.38, 1.0]);
+            for row in 0..3 {
+                for col in 0..4 {
+                    let x = -0.46 + col as f32 * 0.31;
+                    let y = 0.46 + row as f32 * 0.34;
+                    let lit = if (row + col + usize::from(variant)) % 5 == 0 {
+                        [0.98, 0.72, 0.14, 1.0]
+                    } else {
+                        [0.24, 0.96, 0.36, 1.0]
+                    };
+                    m.glow.block(Vec3::new(x, y, -0.32), Vec3::new(0.18, 0.12, 0.04), 0.0, 1.0, lit);
+                }
+            }
+        }
+        K::EmergencyBay => {
+            b.column(Vec3::ZERO, [0.12, 0.12], 2.5, 6, 1.0, rgb([236, 186, 24]));
+            b.block(Vec3::new(0.0, 2.35, 0.0), Vec3::new(0.12, 0.62, 0.88), 0.0, 1.0, rgb([12, 128, 72]));
+            m.glow.block(Vec3::new(-0.07, 2.35, 0.0), Vec3::new(0.04, 0.44, 0.68), 0.0, 1.0, [0.18, 0.98, 0.48, 1.0]);
+        }
+        K::ParkingMeter => {
+            // Smart solar roadside parking pillar with status LED.
+            b.column(Vec3::ZERO, [0.14, 0.14], 1.55, 6, 0.95, rgb([46, 50, 56]));
+            b.block(Vec3::new(0.0, 1.55, 0.0), Vec3::new(0.28, 0.08, 0.28), 0.0, 1.0, rgb([26, 36, 60]));
+            let led = if variant.is_multiple_of(2) { [0.18, 0.96, 0.42, 1.0] } else { [1.0, 0.62, 0.12, 1.0] };
+            m.glow.block(Vec3::new(0.0, 1.38, -0.09), Vec3::new(0.14, 0.08, 0.04), 0.0, 1.0, led);
+        }
+        K::SpeedBump => {
+            for k in -2..=2 {
+                let col = if k % 2 == 0 { rgb([238, 190, 24]) } else { rgb([28, 30, 32]) };
+                b.block(Vec3::new(k as f32 * 0.65, 0.0, 0.0), Vec3::new(0.64, 0.08, 0.42), 0.0, 0.72, col);
+            }
+        }
+        K::Pothole => {
+            b.block(Vec3::new(0.0, 0.01, 0.0), Vec3::new(0.85, 0.02, 0.62), 0.2, 1.0, rgb([30, 30, 34]));
+            b.block(Vec3::new(0.08, 0.015, 0.05), Vec3::new(0.55, 0.018, 0.42), -0.3, 1.0, rgb([18, 18, 22]));
         }
         _ => return crate::scenery::item(kind, variant),
     }

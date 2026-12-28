@@ -178,7 +178,7 @@ impl TileColliders {
         out
     }
 
-    /// Adds a wall without the pieces standing on a carriageway.
+    /// Adds a wall without the pieces standing on a carriageway (including tunnels/underpasses whose vertical clearance overlaps).
     fn wall(&mut self, w: Wall, lanes: &[Lane]) {
         let (dx, dy) = (w.b[0] - w.a[0], w.b[1] - w.a[1]);
         let len = dx.hypot(dy);
@@ -188,7 +188,10 @@ impl TileColliders {
         let near: Vec<&Lane> = lanes
             .iter()
             .filter(|l| {
-                l.ground
+                let lmin = l.a[2].min(l.b[2]);
+                let lmax = l.a[2].max(l.b[2]);
+                let z_overlaps = l.ground || (w.lo < lmax + 3.2 && w.hi > lmin - 0.5);
+                z_overlaps
                     && l.a[0].min(l.b[0]) - l.clear < w.a[0].max(w.b[0])
                     && l.a[0].max(l.b[0]) + l.clear > w.a[0].min(w.b[0])
                     && l.a[1].min(l.b[1]) - l.clear < w.a[1].max(w.b[1])
@@ -206,7 +209,17 @@ impl TileColliders {
             let open = i == n || {
                 let (p, q) = (at(i), at(i + 1));
                 let mid = [(p[0] + q[0]) * 0.5, (p[1] + q[1]) * 0.5];
-                near.iter().any(|l| point_segment(mid, [l.a[0], l.a[1]], [l.b[0], l.b[1]]).0 < l.clear)
+                near.iter().any(|l| {
+                    let (d, t) = point_segment(mid, [l.a[0], l.a[1]], [l.b[0], l.b[1]]);
+                    if d >= l.clear {
+                        return false;
+                    }
+                    if l.ground {
+                        return true;
+                    }
+                    let lz = l.a[2] + (l.b[2] - l.a[2]) * t;
+                    w.lo < lz + 3.2 && w.hi > lz - 0.5
+                })
             };
             match (open, from) {
                 (false, None) => from = Some(i),
@@ -264,13 +277,17 @@ impl TileColliders {
             ItemKind::FoodStall | ItemKind::TempleCourt => (0.6, 2.2),
             ItemKind::Tetrapods | ItemKind::Boat => (1.3, 1.6),
             ItemKind::Bench => (0.3, 0.8),
-            ItemKind::TrashBin | ItemKind::BikeDock => (0.3, 1.1),
+            ItemKind::TrashBin | ItemKind::BikeDock | ItemKind::CrashBarrel => (0.3, 1.1),
             ItemKind::PostBox | ItemKind::RoadWorks => (0.5, 1.4),
             ItemKind::Scooter => (0.35, 1.1),
             ItemKind::VendingMachine | ItemKind::TransformerBox => (0.5, 1.8),
             ItemKind::ParkedCar => (0.85, 1.4),
-            // People step around bollards; walking lines pass right beside them.
-            ItemKind::Shrub | ItemKind::MetroExit | ItemKind::Bollard | ItemKind::TreePit => return,
+            // People step around bollards; overhead highway portals/km posts stay outside carriageways.
+            ItemKind::Shrub | ItemKind::MetroExit | ItemKind::Bollard | ItemKind::TreePit
+            | ItemKind::EtagGantry | ItemKind::CmsBoard | ItemKind::KmPost | ItemKind::HeightBar
+            | ItemKind::TunnelLamp | ItemKind::EmergencyBox | ItemKind::RampMeter | ItemKind::SpeedCam | ItemKind::SteelPlate
+            | ItemKind::FuelPump | ItemKind::BatterySwap | ItemKind::EmergencyBay | ItemKind::ParkingMeter
+            | ItemKind::SpeedBump | ItemKind::Pothole => return,
         };
         let (lo, hi) = (i.pos[2] - 1.0, i.pos[2] + h);
         let offsets: &[f32] = match i.kind {
@@ -289,7 +306,7 @@ impl TileColliders {
         }
     }
 
-    /// Bridge railings and tunnel walls, left out where another roadway joins.
+    /// Bridge railings and tunnel walls, subdivided at 0.8 m and carved out wherever another roadway crosses.
     fn parapets(&mut self, tile: &TileV1, detail: &TileDetail, road: usize, half: f32, tunnel: bool) {
         let sec = sections(&detail.roads[road].profile);
         let off = half + if tunnel { 0.8 } else { 0.1 };
@@ -297,20 +314,47 @@ impl TileColliders {
             for side in [-off, off] {
                 let p = |s: &crate::road_surface::Section| [s.p[0] + s.n[0] * side, s.p[1] + s.n[1] * side];
                 let (a, b) = (p(&w[0]), p(&w[1]));
-                let z = w[0].p[2].min(w[1].p[2]);
-                let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
-                let joins = tile.roads.iter().zip(&detail.roads).enumerate().any(|(k, (r, e))| {
-                    k != road
-                        && e.profile.windows(2).any(|q| {
-                            [a, mid, b].iter().any(|m| {
-                                let (d, t) = point_segment(*m, [q[0][0], q[0][1]], [q[1][0], q[1][1]]);
-                                d < r.width_m * 0.5 + 0.5 && (q[0][2] + (q[1][2] - q[0][2]) * t - z).abs() < 2.0
-                            })
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let len = dx.hypot(dy);
+                if len < 0.05 {
+                    continue;
+                }
+                let (z0, z1) = (w[0].p[2], w[1].p[2]);
+                let n = (len / 0.8).ceil().max(1.0) as usize;
+                let at = |i: usize| [a[0] + dx * i as f32 / n as f32, a[1] + dy * i as f32 / n as f32];
+                let z_at = |i: usize| z0 + (z1 - z0) * i as f32 / n as f32;
+                let mut from = None;
+                for i in 0..=n {
+                    let open = i == n || {
+                        let (pa, pb) = (at(i), at(i + 1));
+                        let mid = [(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5];
+                        let mz = (z_at(i) + z_at(i + 1)) * 0.5;
+                        tile.roads.iter().zip(&detail.roads).enumerate().any(|(k, (r, e))| {
+                            k != road
+                                && e.profile.windows(2).any(|q| {
+                                    let (d, t) = point_segment(mid, [q[0][0], q[0][1]], [q[1][0], q[1][1]]);
+                                    if d >= r.width_m * 0.5 + 0.6 {
+                                        return false;
+                                    }
+                                    let other_z = q[0][2] + (q[1][2] - q[0][2]) * t;
+                                    (other_z - mz).abs() < 3.5
+                                })
                         })
-                });
-                if !joins {
-                    let (lo, hi) = if tunnel { (z - 0.5, z + 5.0) } else { (z - 0.9, w[0].p[2].max(w[1].p[2]) + 0.95) };
-                    self.walls.push(Wall { a, b, lo, hi, door: false });
+                    };
+                    match (open, from) {
+                        (false, None) => from = Some(i),
+                        (true, Some(s)) => {
+                            let (za, zb) = (z_at(s), z_at(i));
+                            let (lo, hi) = if tunnel {
+                                (za.min(zb) - 0.5, za.max(zb) + 5.0)
+                            } else {
+                                (za.min(zb) - 0.9, za.max(zb) + 0.95)
+                            };
+                            self.walls.push(Wall { a: at(s), b: at(i), lo, hi, door: false });
+                            from = None;
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -411,6 +455,15 @@ struct Lane {
     ground: bool,
 }
 
+/// Category of a dynamic obstacle so collisions can react differently to people and vehicles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MoverKind {
+    #[default]
+    Vehicle,
+    Pedestrian,
+    Train,
+}
+
 /// Moving obstacle: an oriented box, or a circle when both half extents are equal.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mover {
@@ -419,6 +472,8 @@ pub struct Mover {
     /// Half length along `dir` and half width.
     pub half: [f32; 2],
     pub z: f32,
+    pub kind: MoverKind,
+    pub id: usize,
 }
 
 impl Mover {
@@ -465,24 +520,49 @@ pub const TWO_WHEELER: Body = Body { radius: 0.36, spine: &[-0.55, 0.0, 0.6], ve
 pub const CAR: Body = Body { radius: 0.92, spine: &[-1.35, 0.0, 1.35], vehicle: true };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitMover {
+    pub kind: MoverKind,
+    pub id: usize,
+    pub normal: [f32; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Slide {
     pub pos: [f32; 2],
     /// Direction in which something pushed back, if anything was hit.
     pub hit: Option<[f32; 2]>,
+    /// Dynamic actor that was hit, if the collision involved a vehicle, pedestrian, or train.
+    pub hit_mover: Option<HitMover>,
 }
 
-/// Push that frees the circle of `body` centered at `c`.
-fn deepest_push(tiles: &[(&TileColliders, [f32; 2])], movers: &[Mover], body: &Body, c: [f32; 2], foot: f32) -> Option<[f32; 2]> {
-    let walls = tiles.iter().filter_map(|(t, o)| t.push_out([c[0] - o[0], c[1] - o[1]], body.radius, foot, body.vehicle));
-    let crowd = movers.iter().filter_map(|m| m.push_out(c, body.radius, foot));
+/// Push that frees the circle of `body` centered at `c`, plus the hit mover if a dynamic actor caused it.
+fn deepest_push(tiles: &[(&TileColliders, [f32; 2])], movers: &[Mover], body: &Body, c: [f32; 2], foot: f32) -> (Option<[f32; 2]>, Option<HitMover>) {
     let longer = |a: &[f32; 2], b: &[f32; 2]| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1]));
-    // Walls win, so nobody is pushed into a building by traffic.
-    walls.max_by(longer).or_else(|| crowd.max_by(longer))
+    let wall_push = tiles
+        .iter()
+        .filter_map(|(t, o)| t.push_out([c[0] - o[0], c[1] - o[1]], body.radius, foot, body.vehicle))
+        .max_by(longer);
+    let mover_hit = movers
+        .iter()
+        .filter_map(|m| m.push_out(c, body.radius, foot).map(|push| (push, m)))
+        .max_by(|(a, _), (b, _)| longer(a, b))
+        .map(|(push, m)| {
+            let l = push[0].hypot(push[1]).max(1e-4);
+            (push, HitMover { kind: m.kind, id: m.id, normal: [push[0] / l, push[1] / l] })
+        });
+    // Walls win on push vector so nobody is pushed into a building by traffic,
+    // while still reporting the mover contact.
+    match (wall_push, mover_hit) {
+        (Some(wp), Some((_, hm))) => (Some(wp), Some(hm)),
+        (Some(wp), None) => (Some(wp), None),
+        (None, Some((mp, hm))) => (Some(mp), Some(hm)),
+        (None, None) => (None, None),
+    }
 }
 
 /// Whether a body at `at` overlaps nothing.
 pub fn is_clear(tiles: &[(&TileColliders, [f32; 2])], movers: &[Mover], body: &Body, dir: [f32; 2], at: [f32; 2], foot: f32) -> bool {
-    body.spine.iter().all(|s| deepest_push(tiles, movers, body, [at[0] + dir[0] * s, at[1] + dir[1] * s], foot).is_none())
+    body.spine.iter().all(|s| deepest_push(tiles, movers, body, [at[0] + dir[0] * s, at[1] + dir[1] * s], foot).0.is_none())
 }
 
 /// Moves a body from `from` to `to`, sliding along whatever is in the way. `tiles` are the colliders around
@@ -492,7 +572,7 @@ pub fn slide(tiles: &[(&TileColliders, [f32; 2])], movers: &[Mover], body: &Body
     let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
     // Steps shorter than the radius cannot jump over a wall.
     let steps = ((dx.hypot(dy) / (body.radius * 0.6)).ceil() as usize).clamp(1, 200);
-    let mut out = Slide { pos: from, hit: None };
+    let mut out = Slide { pos: from, hit: None, hit_mover: None };
     // A body that starts out stuck may move in any direction to get free.
     let mut was_free = is_clear(tiles, movers, body, dir, from, foot);
     for _ in 0..steps {
@@ -504,9 +584,12 @@ pub fn slide(tiles: &[(&TileColliders, [f32; 2])], movers: &[Mover], body: &Body
             let mut moved = false;
             for s in body.spine {
                 let c = [out.pos[0] + dir[0] * s, out.pos[1] + dir[1] * s];
-                let Some(push) = deepest_push(tiles, movers, body, c, foot) else {
+                let (Some(push), hm) = deepest_push(tiles, movers, body, c, foot) else {
                     continue;
                 };
+                if let Some(hm) = hm {
+                    out.hit_mover = Some(hm);
+                }
                 let l = push[0].hypot(push[1]);
                 if l > 1e-4 {
                     out.pos[0] += push[0];
@@ -618,18 +701,20 @@ mod tests {
     fn cars_and_people_block_each_other() {
         let t = tile();
         // On the avenue at y = 128, away from buildings.
-        let bus = Mover { p: [200.0, 128.0], dir: [1.0, 0.0], half: [5.9, 1.25], z: 10.0 };
+        let bus = Mover { p: [200.0, 128.0], dir: [1.0, 0.0], half: [5.9, 1.25], z: 10.0, kind: MoverKind::Vehicle, id: 1 };
         let end = go(&t, &[bus], &PEDESTRIAN, [190.0, 128.0], [210.0, 128.0]);
         assert!(end.hit.is_some() && end.pos[0] <= 200.0 - 5.9 - 0.29, "{:?}", end.pos);
+        assert_eq!(end.hit_mover.map(|h| (h.kind, h.id)), Some((MoverKind::Vehicle, 1)));
         // Coming from the side it is stopped by the flank.
         let end = go(&t, &[bus], &PEDESTRIAN, [200.0, 124.0], [200.0, 132.0]);
         assert!(end.pos[1] <= 128.0 - 1.25 - 0.29);
         // On a bridge overhead the bus is in nobody's way.
         let above = Mover { z: 17.0, ..bus };
         assert!(go(&t, &[above], &PEDESTRIAN, [190.0, 128.0], [210.0, 128.0]).hit.is_none());
-        let person = Mover { p: [200.0, 128.0], dir: [1.0, 0.0], half: [0.25, 0.25], z: 10.0 };
+        let person = Mover { p: [200.0, 128.0], dir: [1.0, 0.0], half: [0.25, 0.25], z: 10.0, kind: MoverKind::Pedestrian, id: 7 };
         let end = go(&t, &[person], &CAR, [190.0, 128.0], [203.0, 128.0]);
         assert!((end.pos[0] - 200.0).hypot(end.pos[1] - 128.0) > 1.0);
+        assert_eq!(end.hit_mover.map(|h| (h.kind, h.id)), Some((MoverKind::Pedestrian, 7)));
     }
 
     #[test]

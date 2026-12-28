@@ -105,26 +105,46 @@ fn read_gamepads(
     }
 }
 
-/// A knock for every crash, as strong as the lost speed.
+/// A knock for every crash or collision, as strong as the lost speed or impact.
 #[cfg(not(target_arch = "wasm32"))]
 fn rumble(
     pads: Query<Entity, With<Gamepad>>,
     player: Query<&crate::world_stream::PlayerExplorer>,
     ctrl: Res<VehicleControlState>,
     time: Res<Time>,
+    mut impacts: MessageReader<crate::world_stream::PlayerImpact>,
     mut last: Local<f32>,
     mut out: MessageWriter<bevy::input::gamepad::GamepadRumbleRequest>,
 ) {
     use bevy::input::gamepad::{GamepadRumbleIntensity, GamepadRumbleRequest};
+    use tw_core::collision::MoverKind;
     let Some(speed) = player.iter().next().map(|e| e.current_speed_mps.abs()) else { return };
     let lost = std::mem::replace(&mut *last, speed) - speed;
     // Brakes manage about 12 m/s².
-    if ctrl.active_vehicle.is_none() || lost < 1.0 + 14.0 * time.delta_secs() {
-        return;
+    let mut best: Option<(f32, u64)> = if ctrl.active_vehicle.is_some() && lost >= 1.0 + 14.0 * time.delta_secs() {
+        let k = (lost / 9.0).clamp(0.25, 1.0);
+        Some((k, 120 + (k * 220.0) as u64))
+    } else {
+        None
+    };
+    for ev in impacts.read() {
+        let (k, ms) = match ev.hit.kind {
+            MoverKind::Vehicle | MoverKind::Train => {
+                let k = (ev.speed_mps / 10.0).clamp(0.3, 1.0);
+                (k, 120 + (k * 220.0) as u64)
+            }
+            MoverKind::Pedestrian => {
+                let k = (ev.speed_mps / 12.0).clamp(0.18, 0.55);
+                (k, 90 + (k * 90.0) as u64)
+            }
+        };
+        if best.is_none_or(|(bk, _)| k > bk) {
+            best = Some((k, ms));
+        }
     }
-    let k = (lost / 9.0).clamp(0.25, 1.0);
+    let Some((k, ms)) = best else { return };
     for gamepad in &pads {
-        out.write(GamepadRumbleRequest::Add { duration: Duration::from_millis(120 + (k * 220.0) as u64), intensity: GamepadRumbleIntensity { strong_motor: k, weak_motor: k * 0.6 }, gamepad });
+        out.write(GamepadRumbleRequest::Add { duration: Duration::from_millis(ms), intensity: GamepadRumbleIntensity { strong_motor: k, weak_motor: k * 0.6 }, gamepad });
     }
 }
 

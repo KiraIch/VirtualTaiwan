@@ -42,14 +42,32 @@ fn ring(p: vec2<f32>) -> vec2<f32> {
     return d / r * sin(off * 2.2) * exp(-off * off) * (1.0 - age);
 }
 
+// Drifting cloud shadows matching `ground.wesl`; integer multiples of 2*pi/256 keep origin shifts seamless.
+fn cloud_shadow(p: vec2<f32>, t: f32) -> f32 {
+    let q = p * (6.2831853 / 256.0) + t * vec2<f32>(0.042, 0.018);
+    let c1 = sin(q.x + cos(q.y + 0.7)) * cos(q.y - sin(q.x));
+    let c2 = sin(q.x * 2.0 - q.y + 1.3) * 0.45;
+    let cover = smoothstep(0.10, 0.85, 0.5 + 0.5 * (c1 * 0.75 + c2 * 0.45));
+    return mix(1.0, 0.84, cover);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
 @if(VISIBILITY_RANGE_DITHER)
     visibility_range_dither(in.position, in.visibility_range_dither);
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
+    let p = in.world_position.xz;
+    // Subtle asphalt repair patches and surface wear visible even on dry sunny days.
+    let patch_macro = hollows(p / 16.0, 16.0);
+    let patch_detail = hollows(p / 4.0, 64.0);
+    let patch_mask = smoothstep(0.62, 0.70, patch_macro) * smoothstep(0.32, 0.65, patch_detail);
+    let wear = mix(0.95, 1.04, patch_detail) * mix(1.0, 0.88, patch_mask);
+    let c_shade = cloud_shadow(p, globals.time);
+    pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * wear * c_shade, pbr_input.material.base_color.a);
+    pbr_input.material.perceptual_roughness = clamp(pbr_input.material.perceptual_roughness + mix(-0.06, 0.06, patch_detail) - 0.05 * patch_mask, 0.08, 1.0);
+
     if water.x > 0.0 {
-        let p = in.world_position.xz;
         let depth = 0.68 * hollows(p / 8.0, 32.0) + 0.32 * hollows(p / 2.0, 128.0);
         let level = 1.0 - 0.58 * water.x;
         // Slopes drain, and so does the crown of the road.
@@ -60,6 +78,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let near = 1.0 - smoothstep(12.0, 30.0, distance(in.world_position.xyz, view.world_position));
         let drops = ring(p) * water.y * 0.35 * near;
         pbr_input.N = normalize(mix(pbr_input.N, normalize(vec3<f32>(drops.x, 1.0, drops.y)), puddle));
+        // Grazing-angle Fresnel sheen boosts wet road / puddle reflections at zero extra draw calls.
+        let view_dir = normalize(view.world_position - in.world_position.xyz);
+        let fresnel = pow(1.0 - clamp(dot(pbr_input.N, view_dir), 0.0, 1.0), 4.0);
+        let sheen = fresnel * (0.14 * water.x + 0.45 * puddle);
+        pbr_input.material.reflectance = min(pbr_input.material.reflectance + vec3<f32>(0.35 * puddle), vec3<f32>(1.0));
+        pbr_input.material.emissive = vec4<f32>(pbr_input.material.emissive.rgb + vec3<f32>(0.09, 0.11, 0.15) * sheen, pbr_input.material.emissive.a);
     }
 
     var out: FragmentOutput;

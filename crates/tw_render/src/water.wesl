@@ -38,13 +38,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // Vertex alpha grows with the depth, see `tile_mesh::ground`: waves break where the ground comes up.
     let depth = (in.color.a - 0.55) / 0.4;
-    if depth < 0.3 {
+    if depth < 0.65 {
         let sea = 1.0 - smoothstep(0.2, 0.8, in.world_position.y);
-        let beat = 0.5 + 0.5 * sin(globals.time * 0.9 + depth * 26.0 + wide.x * 5.0);
-        let foam = (1.0 - smoothstep(0.04, 0.12 + 0.16 * beat, depth)) * smoothstep(-0.05, 0.22, fine.x + 0.6 * wide.y + 0.25 * beat);
-        let white = foam * mix(0.35, 0.9, sea);
-        pbr_input.material.base_color = mix(pbr_input.material.base_color, vec4<f32>(0.86, 0.89, 0.90, 0.95), white);
-        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.8, white);
+        // Subtle sunlit caustics on shallow riverbeds and coastal flats.
+        let c1 = sin(p.x * 1.15 + globals.time * 0.9 + wide.x * 2.4) * cos(p.y * 1.05 - globals.time * 0.7 + fine.y * 2.0);
+        let c2 = sin((p.x + p.y) * 0.82 - globals.time * 0.65 + fine.x * 2.1);
+        let caustic_net = pow(clamp(0.5 + 0.5 * (c1 + c2 * 0.65), 0.0, 1.0), 4.0);
+        let shallow = smoothstep(0.03, 0.14, depth) * (1.0 - smoothstep(0.28, 0.65, depth));
+        let caustic = caustic_net * shallow * mix(0.24, 0.12, sea);
+        pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb + vec3<f32>(0.36, 0.52, 0.48) * caustic, pbr_input.material.base_color.a);
+
+        if depth < 0.3 {
+            let beat = 0.5 + 0.5 * sin(globals.time * 0.9 + depth * 26.0 + wide.x * 5.0);
+            let foam = (1.0 - smoothstep(0.04, 0.12 + 0.16 * beat, depth)) * smoothstep(-0.05, 0.22, fine.x + 0.6 * wide.y + 0.25 * beat);
+            let white = foam * mix(0.35, 0.9, sea);
+            pbr_input.material.base_color = mix(pbr_input.material.base_color, vec4<f32>(0.86, 0.89, 0.90, 0.95), white);
+            pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.8, white);
+        }
     }
 
     var out: FragmentOutput;

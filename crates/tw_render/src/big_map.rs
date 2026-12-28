@@ -44,6 +44,16 @@ impl Navigator {
         *self = Self { to, route: None, age_s: f32::MAX };
     }
 
+    /// World position roughly 25 m ahead along the active route (or destination if routing hasn't arrived).
+    pub fn target_point(&self, at: [f64; 2]) -> Option<[f64; 2]> {
+        let to = self.to?;
+        let progress = self.route.as_ref().and_then(|r| r.progress(at));
+        Some(match (&self.route, progress) {
+            (Some(r), Some(p)) => along(&r.points, p.next, p.at, 25.0).last().copied().map_or(to, |q| q.0),
+            _ => to,
+        })
+    }
+
     /// One line for the status panel.
     pub fn describe(&self, at: [f64; 2], yaw_rad: f32) -> Option<String> {
         let to = self.to?;
@@ -109,6 +119,8 @@ struct BigMap {
     age_s: f32,
     /// Moving things are painted again after this time.
     paint_in_s: f32,
+    /// Layer visibility toggles: `[transit, landmarks, district_hubs, nav_route]`.
+    layers: [bool; 4],
 }
 
 #[derive(Component)]
@@ -119,7 +131,17 @@ pub struct BigMapPlugin;
 impl Plugin for BigMapPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Navigator>()
-            .insert_resource(BigMap { open: false, zoom: 1, center: [0.0; 2], task: None, sheet: None, revision: 0, age_s: 0.0, paint_in_s: 0.0 })
+            .insert_resource(BigMap {
+                open: false,
+                zoom: 1,
+                center: [0.0; 2],
+                task: None,
+                sheet: None,
+                revision: 0,
+                age_s: 0.0,
+                paint_in_s: 0.0,
+                layers: [true; 4],
+            })
             .add_systems(Startup, spawn_arrows)
             .add_systems(Update, (operate, follow_route, draw_arrows).chain().after(OriginSet));
         #[cfg(not(target_arch = "wasm32"))]
@@ -164,6 +186,12 @@ fn operate(
         ctrl.menu_open = false;
         face.show(false);
         return;
+    }
+    for (idx, key) in [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4].into_iter().enumerate() {
+        if keys.just_pressed(key) {
+            map.layers[idx] = !map.layers[idx];
+            map.paint_in_s = 0.0;
+        }
     }
     let dt = time.delta_secs();
     let m_per_px = ZOOM[map.zoom];
@@ -240,20 +268,37 @@ fn operate(
     if map.paint_in_s <= 0.0 || before != (map.center, map.zoom) {
         if let Some(s) = &map.sheet {
             map.paint_in_s = 0.5;
-            let mut img = paint_transport(&s.view, s.pixels.clone(), &ambient, &transit, ctrl.world_time_s);
-            if let Some(r) = &nav.route {
-                img = minimap::stroke(&s.view, img, &r.points, 4.0, ROUTE);
-            }
-            if let Some(to) = nav.to {
-                if let (Some(end), true) = (nav.route.as_ref().map_or(Some(here), |r| r.points.last().copied()), nav.route.as_ref().is_none_or(|r| !r.reaches())) {
-                    img = minimap::stroke(&s.view, img, &[end, to], 1.5, ROUTE);
+            let img = if map.layers[0] {
+                paint_transport(&s.view, s.pixels.clone(), &ambient, &transit, ctrl.world_time_s)
+            } else {
+                s.pixels.clone()
+            };
+            let mut img = img;
+            if map.layers[3] {
+                if let Some(r) = &nav.route {
+                    img = minimap::stroke(&s.view, img, &r.points, 4.0, ROUTE);
                 }
-                img = minimap::dot(&s.view, img, to, 6.0, [214, 40, 40]);
+                if let Some(to) = nav.to {
+                    if let (Some(end), true) = (nav.route.as_ref().map_or(Some(here), |r| r.points.last().copied()), nav.route.as_ref().is_none_or(|r| !r.reaches())) {
+                        img = minimap::stroke(&s.view, img, &[end, to], 1.5, ROUTE);
+                    }
+                    img = minimap::dot(&s.view, img, to, 6.0, [214, 40, 40]);
+                }
             }
             let nose = [here[0] - f64::from(ex.yaw_rad.sin()) * s.view.m_per_px * 13.0, here[1] + f64::from(ex.yaw_rad.cos()) * s.view.m_per_px * 13.0];
             img = minimap::stroke(&s.view, img, &[here, nose], 3.0, [226, 52, 44]);
             img = minimap::dot(&s.view, img, here, 4.5, [226, 52, 44]);
-            face.draw(&s.view, img, &names(&s.view, &s.markers));
+            let shown_markers: Vec<Marker> = s
+                .markers
+                .iter()
+                .filter(|m| match m.kind {
+                    MarkerKind::Station => map.layers[0],
+                    MarkerKind::Landmark => map.layers[1],
+                    MarkerKind::Place => map.layers[2],
+                })
+                .cloned()
+                .collect();
+            face.draw(&s.view, img, &names(&s.view, &shown_markers));
         }
     }
 }
@@ -387,7 +432,7 @@ fn draw_arrows(
     vis.set_if_neq(Visibility::Inherited);
 }
 
-const HELP: &str = "WASD／方向鍵移動地圖，滾輪或 Q/E 縮放，點擊或 Enter（畫面中心）設定目的地，G 直接前往，Backspace 取消導航，I 關閉";
+const HELP: &str = "WASD／方向鍵移動地圖，滾輪或 Q/E 縮放，點擊或 Enter（畫面中心）設定目的地，G 直接前往，1-4 切換圖層（大眾運輸／地標／區域／導航），Backspace 取消導航，I 關閉";
 
 #[cfg(not(target_arch = "wasm32"))]
 mod face {

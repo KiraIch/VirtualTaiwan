@@ -352,6 +352,16 @@ pub struct Walker {
     aside_m: f32,
     /// Current pace compared to the usual one.
     pace: f32,
+    /// Knockback displacement and velocity after being bumped or launched by a vehicle/explosion.
+    knock_off: [f64; 2],
+    knock_vel: [f64; 2],
+    stun_s: f32,
+    fly_z: f32,
+    fly_vz: f32,
+    spin_rad: f32,
+    /// `0` healthy, `1` lightly hurt/limping, `2` downed/incapacitated.
+    injured: u8,
+    downed_s: f32,
 }
 
 /// People who left without an umbrella; they run for shelter in the rain.
@@ -371,6 +381,11 @@ pub struct WalkerPose {
     pub speed_mps: f32,
     pub look: u32,
     pub crossing: bool,
+    pub stumbled: bool,
+    pub fly_z: f32,
+    pub spin_rad: f32,
+    pub injured: u8,
+    pub gawking: bool,
 }
 
 /// Fraction of the daytime crowd that is outside at a given time of day.
@@ -486,6 +501,8 @@ pub struct Crowd {
     pub yield_to: Option<[f64; 2]>,
     /// It rains: those without an umbrella run close to the houses.
     pub raining: bool,
+    /// Active incident (burning/exploded car or downed pedestrian) attracting bystander gawkers.
+    pub gawk_at: Option<[f64; 2]>,
     net: WalkNet,
     rng: SplitMix64,
 }
@@ -496,6 +513,7 @@ impl Crowd {
             walkers: Vec::new(),
             yield_to: None,
             raining: false,
+            gawk_at: None,
             net: WalkNet::default(),
             rng: SplitMix64::new(seed),
         }
@@ -631,6 +649,14 @@ impl Crowd {
                 friend_at: None,
                 aside_m: 0.0,
                 pace: 1.0,
+                knock_off: [0.0, 0.0],
+                knock_vel: [0.0, 0.0],
+                stun_s: 0.0,
+                fly_z: 0.0,
+                fly_vz: 0.0,
+                spin_rad: 0.0,
+                injured: 0,
+                downed_s: 0.0,
             };
             // Friends need a pavement on which two fit beside each other.
             let paired = people + 1 < count && w.look % 9 < 2 && self.net.half(near[i].0).room > PAIR_GAP_M;
@@ -643,11 +669,140 @@ impl Crowd {
         }
     }
 
+    /// Knock a pedestrian back (or launch them airborne and leave them injured/downed on hard hits).
+    pub fn knock_walker(&mut self, id: usize, dir: [f64; 2], speed_mps: f64) {
+        let len = dir[0].hypot(dir[1]);
+        if len < 1e-4 {
+            return;
+        }
+        let ux = dir[0] / len;
+        let uy = dir[1] / len;
+        let impulse = speed_mps.clamp(2.0, 14.0);
+        for w in &mut self.walkers {
+            if w.id == id || (w.paired && w.id + 100_003 == id) {
+                let launch = impulse > 4.5;
+                let h_mul = if launch { 1.15 } else { 1.0 };
+                w.knock_vel = [ux * impulse * h_mul, uy * impulse * h_mul];
+                w.stun_s = if launch { 3.2 } else { (0.7 + impulse as f32 * 0.16).clamp(0.7, 2.4) };
+                if launch {
+                    w.fly_vz = (impulse as f32 * 0.65).clamp(2.8, 11.0);
+                    w.injured = 2;
+                    w.downed_s = if impulse > 9.5 { 120.0 } else { 35.0 };
+                } else {
+                    w.injured = w.injured.max(1);
+                    w.pace = 0.55;
+                }
+                w.moving = false;
+                break;
+            }
+        }
+    }
+
+    /// Launch all pedestrians within `radius_m` radially outward and skyward from an explosion.
+    pub fn blast(&mut self, center: [f64; 2], radius_m: f64, strength: f64) {
+        let mut hits: Vec<(usize, [f64; 2], f64)> = Vec::new();
+        for w in &self.walkers {
+            let (pos, _) = self.place(w);
+            let dx = pos[0] + w.knock_off[0] - center[0];
+            let dy = pos[1] + w.knock_off[1] - center[1];
+            let d = dx.hypot(dy);
+            if d < radius_m {
+                let falloff = (1.0 - d / radius_m).max(0.25);
+                let dir = if d > 0.05 { [dx / d, dy / d] } else { [1.0, 0.0] };
+                hits.push((w.id, dir, strength * falloff));
+            }
+        }
+        for (id, dir, speed) in hits {
+            self.knock_walker(id, dir, speed.max(5.0));
+        }
+    }
+
+    /// Rescue downed (`injured == 2`) pedestrians within `radius_m` of `center`, clearing them from the road.
+    pub fn rescue_near(&mut self, center: [f64; 2], radius_m: f64) -> usize {
+        let hits: Vec<usize> = self
+            .walkers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| {
+                if w.injured != 2 {
+                    return None;
+                }
+                let (pos, _) = self.place(w);
+                ((pos[0] + w.knock_off[0] - center[0]).hypot(pos[1] + w.knock_off[1] - center[1]) < radius_m).then_some(i)
+            })
+            .collect();
+        for &i in &hits {
+            let w = &mut self.walkers[i];
+            w.injured = 0;
+            w.downed_s = 0.0;
+            w.stun_s = 0.0;
+            w.fly_z = 0.0;
+            w.fly_vz = 0.0;
+            w.spin_rad = 0.0;
+            w.knock_off = [0.0, 0.0];
+            w.knock_vel = [0.0, 0.0];
+            w.pace = 1.0;
+        }
+        hits.len()
+    }
+
     pub fn step(&mut self, dt_s: f64, world_time_s: f64) {
         let mut walkers = std::mem::take(&mut self.walkers);
         self.step_aside(&mut walkers, dt_s as f32);
+        let drag = (-4.8 * dt_s).exp();
+        let air_drag = (-0.85 * dt_s).exp();
+        let recover = (-2.8 * dt_s).exp();
         for w in &mut walkers {
             w.moving = false;
+            if w.fly_z > 0.0 || w.fly_vz > 0.0 {
+                w.fly_z += w.fly_vz * dt_s as f32;
+                w.fly_vz -= 12.5 * dt_s as f32;
+                w.spin_rad += 7.5 * dt_s as f32;
+                if w.fly_z <= 0.0 {
+                    w.fly_z = 0.0;
+                    if w.fly_vz < -2.6 {
+                        w.fly_vz = -w.fly_vz * 0.35;
+                    } else {
+                        w.fly_vz = 0.0;
+                    }
+                }
+            } else {
+                w.spin_rad *= recover as f32;
+            }
+            if w.downed_s > 0.0 && w.fly_z <= 0.01 && w.fly_vz == 0.0 {
+                w.downed_s = (w.downed_s - dt_s as f32).max(0.0);
+                w.knock_vel[0] *= drag;
+                w.knock_vel[1] *= drag;
+                w.stun_s = w.stun_s.max(0.2);
+                if w.downed_s == 0.0 {
+                    w.injured = 1;
+                    w.pace = 0.55;
+                }
+                continue;
+            }
+            if w.stun_s > 0.0 || w.knock_vel[0].hypot(w.knock_vel[1]) > 0.05 || w.fly_z > 0.0 {
+                let max_off = if w.fly_z > 0.0 || w.stun_s > 1.5 { 14.0 } else { 3.2 };
+                w.knock_off[0] = (w.knock_off[0] + w.knock_vel[0] * dt_s).clamp(-max_off, max_off);
+                w.knock_off[1] = (w.knock_off[1] + w.knock_vel[1] * dt_s).clamp(-max_off, max_off);
+                let d_k = if w.fly_z > 0.0 { air_drag } else { drag };
+                w.knock_vel[0] *= d_k;
+                w.knock_vel[1] *= d_k;
+                w.stun_s = (w.stun_s - dt_s as f32).max(0.0);
+                continue;
+            }
+            if let Some(gawk) = self.gawk_at.filter(|_| w.injured == 0) {
+                let (pos, _) = self.place(w);
+                let d = dist(pos, gawk);
+                if (5.0..26.0).contains(&d) {
+                    continue;
+                }
+            }
+            if w.knock_off[0].hypot(w.knock_off[1]) > 0.01 {
+                w.knock_off[0] *= recover;
+                w.knock_off[1] *= recover;
+            } else {
+                w.knock_off = [0.0, 0.0];
+            }
             if let Some((link, forward)) = w.waiting {
                 if let Link::Cross(g) = link {
                     let end = self.net.length(w.link);
@@ -781,7 +936,15 @@ impl Crowd {
                 let d = self.net.half(g).dir;
                 dir = if forward { [-d[1], d[0]] } else { [d[1], -d[0]] };
             }
-            if let (Some(p), true) = (self.yield_to, w.held_s > 0.0 && !w.moving) {
+            let mut gawking = false;
+            if let (Some(gawk), true) = (self.gawk_at, w.injured == 0 && !w.moving) {
+                let d = dist(gawk, pos);
+                if (4.5..26.0).contains(&d) {
+                    dir = [(gawk[0] - pos[0]) / d, (gawk[1] - pos[1]) / d];
+                    gawking = true;
+                }
+            }
+            if let (Some(p), true) = (self.yield_to, w.held_s > 0.0 && !w.moving && !gawking) {
                 // Look at whoever stands in the way.
                 let d = dist(p, pos).max(1e-6);
                 dir = [(p[0] - pos[0]) / d, (p[1] - pos[1]) / d];
@@ -790,12 +953,17 @@ impl Crowd {
             let t = if crossing { 0.0 } else { (((pos[0] - h.origin[0]) * h.dir[0] + (pos[1] - h.origin[1]) * h.dir[1]) / h.len.max(1.0)).clamp(0.0, 1.0) };
             let one = WalkerPose {
                 id: w.id,
-                pos,
+                pos: [pos[0] + w.knock_off[0], pos[1] + w.knock_off[1]],
                 dir,
                 z: h.z[0] + (h.z[1] - h.z[0]) * t as f32,
                 speed_mps: if w.moving { w.speed_mps * w.pace } else { 0.0 },
                 look: w.look,
                 crossing,
+                stumbled: w.stun_s > 0.15,
+                fly_z: w.fly_z,
+                spin_rad: w.spin_rad,
+                injured: w.injured,
+                gawking,
             };
             out.push(one);
             if w.paired {
@@ -1070,5 +1238,46 @@ mod tests {
         assert!(activity_at(12.5 * 3600.0) > 0.9);
         assert!(activity_at(3.5 * 3600.0) < 0.2);
         assert!((0..48).all(|i| (0.0..=1.0).contains(&activity_at(f64::from(i) * 1800.0))));
+    }
+
+    #[test]
+    fn knocked_walker_stumbles_and_recovers() {
+        let tiles = tiles();
+        let mut c = crowd(net(&tiles).1, 20);
+        let id = c.walkers[0].id;
+        let mut before = Vec::new();
+        c.poses(&mut before);
+        let p0 = before.iter().find(|p| p.id == id).unwrap().pos;
+        c.knock_walker(id, [1.0, 0.0], 3.5);
+        c.step(0.15, 9.0 * 3600.0);
+        let mut mid = Vec::new();
+        c.poses(&mut mid);
+        let pm = mid.iter().find(|p| p.id == id).unwrap();
+        assert!(pm.stumbled);
+        assert!(pm.pos[0] > p0[0] + 0.25, "walker should be knocked along +x: {:?} vs {:?}", pm.pos, p0);
+        for _ in 0..40 {
+            c.step(0.1, 9.0 * 3600.0);
+        }
+        let mut after = Vec::new();
+        c.poses(&mut after);
+        assert!(!after.iter().find(|p| p.id == id).unwrap().stumbled);
+    }
+
+    #[test]
+    fn hard_hit_launches_walker_airborne_and_lands() {
+        let tiles = tiles();
+        let mut c = crowd(net(&tiles).1, 20);
+        let id = c.walkers[0].id;
+        c.knock_walker(id, [1.0, 0.0], 8.5);
+        assert!(c.walkers[0].fly_vz > 3.0);
+        let mut peak_z = 0.0f32;
+        for _ in 0..120 {
+            c.step(0.05, 36_000.0);
+            peak_z = peak_z.max(c.walkers[0].fly_z);
+        }
+        assert!(peak_z > 0.8, "walker should fly airborne: peak_z={peak_z}");
+        assert_eq!(c.walkers[0].fly_z, 0.0, "walker should land back on ground");
+        assert_eq!(c.walkers[0].injured, 2, "hard hit leaves walker downed");
+        assert!(c.walkers[0].downed_s > 20.0, "downed walker stays on ground: {}", c.walkers[0].downed_s);
     }
 }

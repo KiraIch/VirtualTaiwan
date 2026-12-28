@@ -41,7 +41,9 @@ const CABIN_BASE: usize = SITTING_BASE + PERSON_LOOKS;
 /// Barrier of a level crossing and its two lamps.
 pub const GATE_ARM: usize = CABIN_BASE + 1 + TRAINS.len();
 pub const GATE_LAMPS: usize = GATE_ARM + 1;
-const MODELS: usize = GATE_LAMPS + 2;
+/// Charred and dented wrecks of exploded vehicles.
+const WRECK_BASE: usize = GATE_LAMPS + 2;
+const MODELS: usize = WRECK_BASE + VEHICLES.len();
 
 /// Vehicles and people drop their shadows beyond the first distance and get them back within the second.
 const SHADOW_RANGE_M: [f32; 2] = [64.0, 56.0];
@@ -57,6 +59,12 @@ fn casts_shadow(model: usize, distance: f32, casting: bool) -> bool {
 pub fn vehicle_model(kind: VehicleKind, variant: usize) -> usize {
     let k = VEHICLES.iter().position(|v| *v == kind).unwrap_or(0);
     k * VEHICLE_VARIANTS + variant % VEHICLE_VARIANTS
+}
+
+/// Charred, dented wreck model for an exploded vehicle.
+pub fn wreck_model(kind: VehicleKind) -> usize {
+    let k = VEHICLES.iter().position(|v| *v == kind).unwrap_or(0);
+    WRECK_BASE + k
 }
 
 /// The same scooters with their riders in rain capes.
@@ -166,8 +174,9 @@ pub struct Actors {
     pub frame: Vec<(usize, Transform)>,
     /// Wheel states of some instances: index into `frame` in ascending order, and [`wheel_tag`].
     wheels: Vec<(usize, u32)>,
-    /// Body, lamps, and whether the body casts a shadow.
-    pool: Vec<(Entity, Entity, bool)>,
+    /// Body and lamps for shadow-casting near actors (within `SHADOW_RANGE_M`) and non-shadow far actors.
+    near_pool: Vec<(Entity, Entity)>,
+    far_pool: Vec<(Entity, Entity)>,
 }
 
 impl Actors {
@@ -289,6 +298,21 @@ fn build_models(mut actors: ResMut<Actors>, mut meshes: ResMut<Assets<Mesh>>) {
         body.block(Vec3::new(x, 2.2, -0.12), Vec3::splat(0.01), 0.0, 1.0, rgb([20, 20, 20]));
         actors.models.push(add(Model { body, glow }));
     }
+    // Charred and dented wrecks for each vehicle category.
+    for k in VEHICLES {
+        let mut m = props::vehicle(k, 0);
+        for (p, c) in m.body.pos.iter_mut().zip(m.body.col.iter_mut()) {
+            if p[1] > 0.9 {
+                p[1] *= 0.86;
+                p[0] *= 0.94;
+            }
+            c[0] *= 0.16;
+            c[1] *= 0.14;
+            c[2] *= 0.14;
+        }
+        m.body.ground_occlusion(0.5, 0.6);
+        actors.models.push((meshes.add(m.body.build()), None));
+    }
 }
 
 type BodyQuery<'w, 's> = Query<'w, 's, (&'static mut Transform, &'static mut Visibility, &'static mut Mesh3d, &'static mut MeshTag), (With<ActorBody>, Without<ActorGlow>, Without<PlayerExplorer>)>;
@@ -296,51 +320,71 @@ type GlowQuery<'w, 's> = Query<'w, 's, (&'static mut Visibility, &'static mut Me
 
 fn write_pool(mut commands: Commands, mut actors: ResMut<Actors>, palette: Res<SharedVisualPalette>, player: Query<&Transform, With<PlayerExplorer>>, mut bodies: BodyQuery, mut glows: GlowQuery) {
     let actors = &mut *actors;
-    // Entities created here are filled on the next frame.
-    while actors.pool.len() < actors.frame.len() {
+    let eye = player.iter().next().map_or(Vec3::ZERO, |t| t.translation);
+    let mut wheels = actors.wheels.iter().peekable();
+    let mut near_items: Vec<(usize, Transform, u32)> = Vec::new();
+    let mut far_items: Vec<(usize, Transform, u32)> = Vec::new();
+    for (i, &(model, at)) in actors.frame.iter().enumerate() {
+        let tag = wheels.next_if(|w| w.0 == i).map_or(0, |w| w.1);
+        if casts_shadow(model, at.translation.distance(eye), false) {
+            near_items.push((model, at, tag));
+        } else {
+            far_items.push((model, at, tag));
+        }
+    }
+
+    let spawn_slot = |commands: &mut Commands, cast_shadow: bool| {
         let mesh = actors.models[0].0.clone();
         let glow = commands
             .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(palette.glow_mat.clone()), Transform::default(), Visibility::Hidden, NotShadowCaster, ActorGlow))
             .id();
-        let body = commands
-            .spawn((Mesh3d(mesh), MeshMaterial3d(palette.props_mat.clone()), Transform::default(), Visibility::Hidden, MeshTag::new(0), ActorBody))
-            .add_child(glow)
-            .id();
-        actors.pool.push((body, glow, true));
-    }
-    let eye = player.iter().next().map_or(Vec3::ZERO, |t| t.translation);
-    let mut wheels = actors.wheels.iter().peekable();
-    for (i, (body, glow, casting)) in actors.pool.iter_mut().enumerate() {
-        let tag = wheels.next_if(|w| w.0 == i).map_or(0, |w| w.1);
-        let Ok((mut tf, mut vis, mut mesh, mut wheel)) = bodies.get_mut(*body) else { continue };
-        let Some((model, at)) = actors.frame.get(i) else {
-            vis.set_if_neq(Visibility::Hidden);
-            continue;
+        let body = if cast_shadow {
+            commands
+                .spawn((Mesh3d(mesh), MeshMaterial3d(palette.props_mat.clone()), Transform::default(), Visibility::Hidden, MeshTag::new(0), ActorBody))
+                .add_child(glow)
+                .id()
+        } else {
+            commands
+                .spawn((Mesh3d(mesh), MeshMaterial3d(palette.props_mat.clone()), Transform::default(), Visibility::Hidden, MeshTag::new(0), NotShadowCaster, ActorBody))
+                .add_child(glow)
+                .id()
         };
-        vis.set_if_neq(Visibility::Visible);
-        *tf = *at;
-        wheel.set_if_neq(MeshTag::new(tag));
-        let casts = casts_shadow(*model, at.translation.distance(eye), *casting);
-        if std::mem::replace(casting, casts) != casts {
-            if casts {
-                commands.entity(*body).remove::<NotShadowCaster>();
-            } else {
-                commands.entity(*body).insert(NotShadowCaster);
+        (body, glow)
+    };
+
+    while actors.near_pool.len() < near_items.len() {
+        actors.near_pool.push(spawn_slot(&mut commands, true));
+    }
+    while actors.far_pool.len() < far_items.len() {
+        actors.far_pool.push(spawn_slot(&mut commands, false));
+    }
+
+    let mut apply_pool = |pool: &[(Entity, Entity)], items: &[(usize, Transform, u32)]| {
+        for (i, &(body, glow)) in pool.iter().enumerate() {
+            let Ok((mut tf, mut vis, mut mesh, mut wheel)) = bodies.get_mut(body) else { continue };
+            let Some(&(model, at, tag)) = items.get(i) else {
+                vis.set_if_neq(Visibility::Hidden);
+                continue;
+            };
+            vis.set_if_neq(Visibility::Visible);
+            *tf = at;
+            wheel.set_if_neq(MeshTag::new(tag));
+            let (m, g) = &actors.models[model];
+            if mesh.0 != *m {
+                mesh.0 = m.clone();
             }
-        }
-        let (m, g) = &actors.models[*model];
-        if mesh.0 != *m {
-            mesh.0 = m.clone();
-        }
-        if let Ok((mut gv, mut gm)) = glows.get_mut(*glow) {
-            gv.set_if_neq(if g.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-            if let Some(g) = g {
-                if gm.0 != *g {
-                    gm.0 = g.clone();
+            if let Ok((mut gv, mut gm)) = glows.get_mut(glow) {
+                gv.set_if_neq(if g.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+                if let Some(g) = g {
+                    if gm.0 != *g {
+                        gm.0 = g.clone();
+                    }
                 }
             }
         }
-    }
+    };
+    apply_pool(&actors.near_pool, &near_items);
+    apply_pool(&actors.far_pool, &far_items);
     actors.frame.clear();
     actors.wheels.clear();
 }
@@ -387,6 +431,7 @@ mod tests {
         assert!((0..PERSON_LOOKS).all(|l| seen.insert(sitting_model(l))));
         assert!([None].into_iter().chain(TRAINS.map(Some)).all(|k| seen.insert(cabin_model(k))));
         assert!([GATE_ARM, GATE_LAMPS, GATE_LAMPS + 1].into_iter().all(|m| seen.insert(m)));
+        assert!(VEHICLES.into_iter().all(|k| seen.insert(wreck_model(k))));
         assert_eq!(seen.len(), MODELS);
         assert_eq!(seen.iter().max(), Some(&(MODELS - 1)));
     }

@@ -10,7 +10,7 @@ use tw_core::contracts::{BuildingFootprint, RoadClass, TILE_SIZE_M};
 use tw_core::map_chunk::{Cover, RailKind, ShopKind};
 use tw_core::road_graph::point_in_polygon;
 use tw_core::collision::{arcade_depth, is_storefront, openings, storefront_units, unit_codes, unit_is_shut, Opening};
-use tw_core::road_surface::{junction_radius, open_cut, plate_height, road_lift, section_point, sections, Section, KERB_M};
+use tw_core::road_surface::{junction_radius, plate_height, road_lift, section_point, sections, RoadSurface, Section, KERB_M, TUNNEL_COVER_M, TUNNEL_WALL_M};
 use tw_core::street_layout::{ItemKind, SIDEWALK_M};
 use tw_core::world_tile::{point_segment, FacadeStyle, RoadStructure, RoofStyle, TileBuilding, TileRoad, WorldTile, GROUND_RES};
 
@@ -148,7 +148,7 @@ fn ground(t: &WorldTile, full: bool, g: &mut TileGeometry) {
     let n = (GROUND_RES - 1) / step + 1;
     let d = SIZE / (n - 1) as f32;
     let at = |c: usize, r: usize| r * step * GROUND_RES + c * step;
-    let has_tunnel = t.detail.roads.iter().any(|r| r.structure == RoadStructure::Tunnel);
+    let has_cut = t.surface.has_cut();
     for r in 0..n {
         for c in 0..n {
             let (x, y) = (c as f32 * d, r as f32 * d);
@@ -186,8 +186,7 @@ fn ground(t: &WorldTile, full: bool, g: &mut TileGeometry) {
     let id = |c: usize, r: usize| (r * n + c) as u32;
     for r in 0..n - 1 {
         for c in 0..n - 1 {
-            let (x, y) = ((c as f32 + 0.5) * d, (r as f32 + 0.5) * d);
-            if has_tunnel && open_cut(&t.tile.roads, &t.detail.roads, x, y, gr.height(x, y)) {
+            if has_cut && cut_cell(&t.surface, [id(c, r), id(c + 1, r), id(c + 1, r + 1), id(c, r + 1)], [c, r], d as usize, &mut g.ground) {
                 continue;
             }
             g.ground.tri(id(c, r), id(c + 1, r), id(c + 1, r + 1));
@@ -243,6 +242,45 @@ fn ground(t: &WorldTile, full: bool, g: &mut TileGeometry) {
             }
         }
     }
+}
+
+/// Draws what a tunnel leaves of one terrain cell with the corners `ids` (counter-clockwise from the south-west).
+/// Returns false when nothing is cut away. The pieces lie in the two triangles of the whole cell.
+fn cut_cell(surface: &RoadSurface, ids: [u32; 4], at: [usize; 2], d: usize, m: &mut MeshBuf) -> bool {
+    let cut = |i: usize, j: usize| surface.is_cut((at[0] * d + i) as f32 + 0.5, (at[1] * d + j) as f32 + 0.5);
+    if !(0..d * d).any(|k| cut(k % d, k / d)) {
+        return false;
+    }
+    let corner = ids.map(|i| (m.pos[i as usize], m.nor[i as usize], m.uv[i as usize], m.col[i as usize]));
+    let mut put = |i: usize, j: usize| {
+        let (u, v) = (i as f32 / d as f32, j as f32 / d as f32);
+        // Barycentric weights in the south-east or north-west triangle.
+        let w = if u >= v { [1.0 - u, u - v, v, 0.0] } else { [1.0 - v, 0.0, u, v - u] };
+        fn mix<const N: usize>(w: [f32; 4], of: [[f32; N]; 4]) -> [f32; N] {
+            std::array::from_fn(|k| (0..4).map(|c| w[c] * of[c][k]).sum())
+        }
+        m.vertex(Vec3::from_array(mix(w, corner.map(|c| c.0))), Vec3::from_array(mix(w, corner.map(|c| c.1))), mix(w, corner.map(|c| c.2)), mix(w, corner.map(|c| c.3)));
+        (m.pos.len() - 1) as u32
+    };
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    for j in 0..d {
+        let mut i = 0;
+        while i < d {
+            if cut(i, j) {
+                i += 1;
+                continue;
+            }
+            // The square on the diagonal folds; to its left and right whole strips are flat.
+            let end = if i == j { i + 1 } else { (i..if i < j { j } else { d }).find(|&k| cut(k, j)).unwrap_or(if i < j { j } else { d }) };
+            let q = [put(i, j), put(end, j), put(end, j + 1), put(i, j + 1)];
+            tris.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+            i = end;
+        }
+    }
+    for t in tris {
+        m.tri(t[0], t[1], t[2]);
+    }
+    true
 }
 
 /// One road with its cross sections.
@@ -531,13 +569,13 @@ fn bridge(c: &RoadCtx, half: f32, full: bool, col: [f32; 4], g: &mut TileGeometr
 }
 
 fn tunnel(c: &RoadCtx, half: f32, col: [f32; 4], g: &mut TileGeometry) {
-    let w = half + 0.8;
+    let w = half + TUNNEL_WALL_M;
     let gr = &c.t.detail.ground;
     let top = |i: usize| {
         let s = &c.sec[i];
         let cover = gr.height(s.p[0].clamp(0.0, SIZE), s.p[1].clamp(0.0, SIZE)) - s.p[2];
         // Retaining walls reach the surface until the roof fits underneath.
-        (cover.clamp(0.3, 5.4), cover > 5.2)
+        (cover.clamp(0.3, 5.4), cover > TUNNEL_COVER_M)
     };
     for i in 0..c.sec.len() - 1 {
         let ((h0, r0), (h1, r1)) = (top(i), top(i + 1));
@@ -556,6 +594,27 @@ fn tunnel(c: &RoadCtx, half: f32, col: [f32; 4], g: &mut TileGeometry) {
         if r0 && r1 {
             let k = Vec3::Y * 5.4;
             g.props.quad([c.at(i, w) + k, c.at(i + 1, w) + k, c.at(i + 1, -w) + k, c.at(i, -w) + k], shade(col, 0.6));
+        }
+        // Concrete tunnel portal arch header where roof coverage begins/ends so mouths connect cleanly.
+        let portal_here = (r0 != r1) || (i == 0 && r0) || (i + 1 == c.sec.len() - 1 && r1);
+        if portal_here {
+            let idx = if !r0 && r1 { i + 1 } else { i };
+            let dir = if r1 && !r0 { -1.0f32 } else { 1.0 };
+            let p_l = c.at(idx, -w - 0.5);
+            let p_r = c.at(idx, w + 0.5);
+            let mid = (p_l + p_r) * 0.5;
+            let span = (p_r - p_l).length();
+            let yaw = (p_r.x - p_l.x).atan2(-(p_r.z - p_l.z));
+            let face_col = shade(col, 0.92);
+            // Portal header lintel.
+            g.props.block(mid + Vec3::Y * 4.9, Vec3::new(span + 0.6, 1.8, 1.4), yaw, 1.0, face_col);
+            // Side pilasters flanking the mouth.
+            for p in [p_l, p_r] {
+                g.props.block(p - Vec3::Y * 0.8, Vec3::new(1.1, 6.2, 1.5), yaw, 1.0, face_col);
+            }
+            // Dark recessed throat band facing outward for crisp portal contrast.
+            let fwd = Vec3::new(-(p_r.z - p_l.z), 0.0, p_r.x - p_l.x).normalize_or(Vec3::Z) * (dir * 0.72);
+            g.props.block(mid + Vec3::Y * 4.45 + fwd, Vec3::new(span - 0.4, 0.45, 0.16), yaw, 1.0, rgb([28, 30, 34]));
         }
     }
 }
@@ -1045,7 +1104,9 @@ fn items(t: &WorldTile, lod: TileLod, g: &mut TileGeometry) {
         let small = matches!(
             i.kind,
             ItemKind::Shrub | ItemKind::BikeDock | ItemKind::VendingMachine | ItemKind::Hydrant | ItemKind::TransformerBox | ItemKind::TrashBin | ItemKind::ConvexMirror | ItemKind::PostBox | ItemKind::RoadWorks | ItemKind::Bollard | ItemKind::TreePit
-                | ItemKind::Bench | ItemKind::FoodStall | ItemKind::TempleCourt | ItemKind::Tetrapods | ItemKind::Boat | ItemKind::Court
+                | ItemKind::Bench | ItemKind::FoodStall | ItemKind::TempleCourt | ItemKind::Tetrapods | ItemKind::Boat | ItemKind::Court | ItemKind::KmPost | ItemKind::CrashBarrel
+                | ItemKind::EmergencyBox | ItemKind::SpeedCam | ItemKind::SteelPlate | ItemKind::BatterySwap
+                | ItemKind::EmergencyBay | ItemKind::ParkingMeter | ItemKind::SpeedBump | ItemKind::Pothole
         );
         let target = if small { &mut g.deco } else { &mut g.props };
         target.append(&model.body, at, yaw, scale, tint);

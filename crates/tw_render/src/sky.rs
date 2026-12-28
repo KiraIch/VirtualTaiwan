@@ -18,8 +18,8 @@ use crate::shaders::{AsphaltMaterial, FacadeMaterial, GroundMaterial, PropsMater
 use crate::textures;
 use crate::tier_config::{PerformanceTier, TierConfig};
 use crate::vehicle_ctrl::VehicleControlState;
-use crate::weather::{rain_strength, Storm, StreetWater};
-use crate::world_stream::{OriginSet, PlayerExplorer, SharedVisualPalette, SignFace, WorldTileStore};
+use crate::weather::{rain_strength, Shelter, Storm, StreetWater, Surroundings};
+use crate::world_stream::{OriginSet, PlayerExplorer, SharedVisualPalette, SignFace, Taipei101Glow, WorldTileStore};
 
 const DOME_RADIUS: f32 = 90_000.0;
 const CLOUD_HEIGHT: f32 = 2_600.0;
@@ -51,7 +51,13 @@ struct Clouds;
 #[derive(Component)]
 struct Disc(bool);
 #[derive(Component)]
+struct Rainbow;
+#[derive(Component)]
+struct LightningBolt;
+#[derive(Component)]
 struct StreetLight;
+#[derive(Component)]
+struct LampHalo(usize);
 
 #[derive(Resource)]
 struct SkyAssets {
@@ -59,6 +65,9 @@ struct SkyAssets {
     star_mat: Handle<StandardMaterial>,
     cloud_mat: Handle<StandardMaterial>,
     sun_mat: Handle<StandardMaterial>,
+    rainbow_mat: Handle<StandardMaterial>,
+    halo_mesh: Handle<Mesh>,
+    halo_mat: Handle<StandardMaterial>,
 }
 
 pub struct SkyPlugin;
@@ -72,7 +81,23 @@ impl Plugin for SkyPlugin {
         .insert_resource(ClearColor(Color::BLACK))
         .add_systems(PostStartup, spawn_sky)
         .init_resource::<Daylight>()
-        .add_systems(Update, (apply_tier, update_sky, wet_roads, drift_mist, flash_lightning, follow_player, place_street_lights).chain().after(OriginSet));
+        .add_systems(
+            Update,
+            (
+                apply_tier,
+                update_sky,
+                wet_roads,
+                drift_mist,
+                flash_lightning,
+                update_sky_effects,
+                adapt_exposure,
+                cycle_taipei101_lights,
+                follow_player,
+                place_street_lights,
+            )
+                .chain()
+                .after(OriginSet),
+        );
     }
 }
 
@@ -100,7 +125,9 @@ fn sky_colors(sun_up: f32, overcast: f32) -> ([f32; 3], [f32; 3], [f32; 3]) {
     let day = smooth(-0.10, 0.30, sun_up);
     let dusk = smooth(-0.16, 0.02, sun_up) * (1.0 - smooth(0.05, 0.38, sun_up));
     let mut zenith = mix([0.004, 0.007, 0.020], [0.075, 0.215, 0.56], day);
-    let mut horizon = mix([0.016, 0.022, 0.042], [0.50, 0.68, 0.86], day);
+    // Subtle urban basin light-pollution tint along the night horizon (kept cool enough for moonlight tests).
+    let night_glow = mix([0.022, 0.024, 0.050], [0.030, 0.028, 0.042], overcast);
+    let mut horizon = mix(night_glow, [0.50, 0.68, 0.86], day);
     zenith = mix(zenith, [0.10, 0.11, 0.26], dusk * 0.6);
     horizon = mix(horizon, [0.78, 0.42, 0.26], dusk * 0.62);
     let grey = 0.02 + 0.42 * day;
@@ -187,6 +214,94 @@ fn star_mesh() -> MeshBuf {
     m
 }
 
+/// 28-segment additive rainbow arc facing -Z in local space.
+fn rainbow_mesh() -> MeshBuf {
+    let mut m = MeshBuf::default();
+    const SEG: usize = 28;
+    const BANDS: [[f32; 4]; 7] = [
+        [0.45, 0.08, 0.72, 0.0],
+        [0.18, 0.25, 0.92, 0.14],
+        [0.10, 0.70, 0.85, 0.20],
+        [0.20, 0.85, 0.28, 0.22],
+        [0.95, 0.88, 0.18, 0.22],
+        [0.98, 0.48, 0.10, 0.18],
+        [0.92, 0.15, 0.12, 0.0],
+    ];
+    let r_inner = 0.62f32;
+    let band_w = 0.022f32;
+    for b in 0..BANDS.len() - 1 {
+        let (r0, r1) = (r_inner + b as f32 * band_w, r_inner + (b + 1) as f32 * band_w);
+        for s in 0..SEG {
+            let a0 = -0.10 + (std::f32::consts::PI + 0.20) * (s as f32 / SEG as f32);
+            let a1 = -0.10 + (std::f32::consts::PI + 0.20) * ((s + 1) as f32 / SEG as f32);
+            let end_fade0 = (s as f32 / 4.0).min((SEG - s) as f32 / 4.0).clamp(0.0, 1.0);
+            let end_fade1 = ((s + 1) as f32 / 4.0).min((SEG - s - 1) as f32 / 4.0).clamp(0.0, 1.0);
+            let c0 = [BANDS[b][0], BANDS[b][1], BANDS[b][2], BANDS[b][3] * end_fade0];
+            let c1 = [BANDS[b][0], BANDS[b][1], BANDS[b][2], BANDS[b][3] * end_fade1];
+            let c2 = [BANDS[b + 1][0], BANDS[b + 1][1], BANDS[b + 1][2], BANDS[b + 1][3] * end_fade1];
+            let c3 = [BANDS[b + 1][0], BANDS[b + 1][1], BANDS[b + 1][2], BANDS[b + 1][3] * end_fade0];
+            let p0 = Vec3::new(a0.cos() * r0, a0.sin() * r0, 0.0);
+            let p1 = Vec3::new(a1.cos() * r0, a1.sin() * r0, 0.0);
+            let p2 = Vec3::new(a1.cos() * r1, a1.sin() * r1, 0.0);
+            let p3 = Vec3::new(a0.cos() * r1, a0.sin() * r1, 0.0);
+            let base = m.pos.len() as u32;
+            m.vertex(p0, Vec3::Z, [0.0; 2], c0);
+            m.vertex(p1, Vec3::Z, [0.0; 2], c1);
+            m.vertex(p2, Vec3::Z, [0.0; 2], c2);
+            m.vertex(p3, Vec3::Z, [0.0; 2], c3);
+            m.idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+    m
+}
+
+/// Soft radial glow disc facing +Z for street lamp and night market halos.
+fn halo_mesh() -> MeshBuf {
+    let mut m = MeshBuf::default();
+    const SEG: usize = 16;
+    let mid = m.vertex(Vec3::ZERO, Vec3::Z, [0.5, 0.5], [1.0, 0.80, 0.48, 0.34]);
+    for i in 0..=SEG as u32 {
+        let a = i as f32 / SEG as f32 * std::f32::consts::TAU;
+        m.vertex(Vec3::new(a.cos(), a.sin(), 0.0), Vec3::Z, [0.5, 0.5], [1.0, 0.72, 0.38, 0.0]);
+        if i > 0 {
+            m.idx.extend_from_slice(&[mid, mid + i, mid + i + 1]);
+        }
+    }
+    m
+}
+
+/// Jagged forked lightning bolt mesh spanning roughly y = 0..1.0 in local space.
+fn lightning_bolt_mesh() -> MeshBuf {
+    let mut m = MeshBuf::default();
+    let mut seg = |a: Vec3, b: Vec3, w: f32, col: [f32; 4]| {
+        let dir = (b - a).normalize_or_zero();
+        let side = dir.cross(Vec3::Z).normalize_or_zero() * w;
+        m.quad([a - side, a + side, b + side, b - side], col);
+    };
+    let trunk = [
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.035, 0.84, 0.0),
+        Vec3::new(-0.04, 0.69, 0.0),
+        Vec3::new(0.025, 0.54, 0.0),
+        Vec3::new(-0.055, 0.38, 0.0),
+        Vec3::new(0.015, 0.22, 0.0),
+        Vec3::new(-0.02, 0.0, 0.0),
+    ];
+    let bright = [5.5, 6.2, 8.0, 1.0];
+    for w in trunk.windows(2) {
+        seg(w[0], w[1], 0.011, bright);
+    }
+    let fork1 = [trunk[2], Vec3::new(-0.14, 0.56, 0.0), Vec3::new(-0.20, 0.42, 0.0)];
+    let fork2 = [trunk[3], Vec3::new(0.13, 0.40, 0.0), Vec3::new(0.17, 0.26, 0.0)];
+    let dim = [4.0, 4.6, 6.5, 1.0];
+    for f in [fork1, fork2] {
+        for w in f.windows(2) {
+            seg(w[0], w[1], 0.006, dim);
+        }
+    }
+    m
+}
+
 fn spawn_sky(
     mut commands: Commands,
     tier: Res<TierConfig>,
@@ -212,9 +327,15 @@ fn spawn_sky(
         base_color_texture: Some(images.add(textures::clouds(tier.facade_px.min(256)))),
         ..unlit(Color::WHITE, AlphaMode::Blend)
     });
+    let rainbow_mat = materials.add(unlit(Color::linear_rgba(1.0, 1.0, 1.0, 0.0), AlphaMode::Add));
+    let bolt_mat = materials.add(unlit(Color::linear_rgb(1.0, 1.0, 1.0), AlphaMode::Opaque));
+    let halo_mesh = meshes.add(halo_mesh().build());
+    let halo_mat = materials.add(unlit(Color::linear_rgba(0.0, 0.0, 0.0, 1.0), AlphaMode::Add));
     let quiet = || (NotShadowCaster, NotShadowReceiver);
     commands.spawn((Mesh3d(meshes.add(dome_mesh().build_plain())), MeshMaterial3d(dome_mat.clone()), Transform::default(), quiet(), Dome));
     commands.spawn((Mesh3d(meshes.add(star_mesh().build())), MeshMaterial3d(star_mat.clone()), Transform::default(), quiet(), Stars));
+    commands.spawn((Mesh3d(meshes.add(rainbow_mesh().build())), MeshMaterial3d(rainbow_mat.clone()), Transform::default(), Visibility::Hidden, quiet(), Rainbow));
+    commands.spawn((Mesh3d(meshes.add(lightning_bolt_mesh().build())), MeshMaterial3d(bolt_mat), Transform::default(), Visibility::Hidden, quiet(), LightningBolt));
     let disc = meshes.add(Circle::new(1.0).mesh().resolution(32));
     for sun in [true, false] {
         commands.spawn((
@@ -270,17 +391,23 @@ fn spawn_sky(
         star_mat,
         cloud_mat,
         sun_mat,
+        rainbow_mat,
+        halo_mesh,
+        halo_mat,
     });
 }
 
 /// Applies the quality tier to shadows, bloom, anti-aliasing and light pools.
+#[allow(clippy::too_many_arguments)]
 fn apply_tier(
     mut commands: Commands,
     tier: Res<TierConfig>,
+    assets: Res<SkyAssets>,
     mut shadow_map: ResMut<DirectionalLightShadowMap>,
     cams: Query<Entity, With<PlayerExplorer>>,
     mut suns: Query<(Entity, &mut DirectionalLight)>,
     lamps: Query<Entity, With<StreetLight>>,
+    halos: Query<Entity, With<LampHalo>>,
 ) {
     if !tier.is_changed() {
         return;
@@ -339,6 +466,22 @@ fn apply_tier(
             },
             Transform::from_xyz(0.0, -500.0, 0.0),
             StreetLight,
+        ));
+    }
+    let want_halos = if tier.tier == PerformanceTier::Mobile { 0 } else { tier.street_lights };
+    let have_halos = halos.iter().count();
+    for e in halos.iter().skip(want_halos) {
+        commands.entity(e).despawn();
+    }
+    for i in have_halos..want_halos {
+        commands.spawn((
+            Mesh3d(assets.halo_mesh.clone()),
+            MeshMaterial3d(assets.halo_mat.clone()),
+            Transform::from_xyz(0.0, -500.0, 0.0),
+            Visibility::Hidden,
+            NotShadowCaster,
+            NotShadowReceiver,
+            LampHalo(i),
         ));
     }
 }
@@ -569,8 +712,38 @@ fn drift_mist(
 }
 
 /// Lightning brightens sky, haze and shadows for a moment. Nothing is written between two strikes.
-fn flash_lightning(storm: Res<Storm>, mut daylight: ResMut<Daylight>, assets: Res<SkyAssets>, mut skies: ResMut<Assets<SkyMaterial>>, mut ambient: ResMut<GlobalAmbientLight>, mut fogs: Query<&mut DistanceFog>) {
+#[allow(clippy::too_many_arguments)]
+fn flash_lightning(
+    storm: Res<Storm>,
+    mut daylight: ResMut<Daylight>,
+    assets: Res<SkyAssets>,
+    mut skies: ResMut<Assets<SkyMaterial>>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+    mut fogs: Query<&mut DistanceFog>,
+    player: Query<&Transform, (With<PlayerExplorer>, Without<LightningBolt>)>,
+    mut bolts: Query<(&mut Transform, &mut Visibility), With<LightningBolt>>,
+    mut bolt_az: Local<f32>,
+    mut was_shown: Local<bool>,
+) {
     let k = storm.flash;
+    let show_bolt = k > 0.35;
+    if show_bolt && !*was_shown {
+        *bolt_az = (*bolt_az + 2.399_963) % std::f32::consts::TAU;
+    }
+    *was_shown = show_bolt;
+    if let Some(p) = player.iter().next().map(|t| t.translation) {
+        for (mut tf, mut vis) in &mut bolts {
+            if show_bolt {
+                let dist = 1_400.0;
+                let dir = Vec3::new(bolt_az.cos(), 0.0, bolt_az.sin());
+                let pos = Vec3::new(p.x + dir.x * dist, p.y - 80.0, p.z + dir.z * dist);
+                *tf = Transform::from_translation(pos).looking_at(Vec3::new(p.x, pos.y, p.z), Vec3::Y).with_scale(Vec3::new(900.0, 1_900.0, 1.0));
+                vis.set_if_neq(Visibility::Visible);
+            } else {
+                vis.set_if_neq(Visibility::Hidden);
+            }
+        }
+    }
     if k <= 0.0 && !daylight.flashing {
         return;
     }
@@ -583,6 +756,126 @@ fn flash_lightning(storm: Res<Storm>, mut daylight: ResMut<Daylight>, assets: Re
     for mut fog in &mut fogs {
         let h = daylight.fog;
         fog.color = LinearRgba::rgb(h.red + white.x * 0.6, h.green + white.y * 0.6, h.blue + white.z * 0.6).into();
+    }
+}
+
+/// Post-rain rainbow arc opposite the low sun when the streets are still damp.
+#[allow(clippy::too_many_arguments)]
+fn update_sky_effects(
+    atmo: Res<Atmosphere>,
+    water: Res<StreetWater>,
+    ctrl: Res<VehicleControlState>,
+    debug: Res<DebugOverlayState>,
+    assets: Res<SkyAssets>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    player: Query<&Transform, (With<PlayerExplorer>, Without<Rainbow>)>,
+    mut bows: Query<(&mut Transform, &mut Visibility), With<Rainbow>>,
+) {
+    let weather = debug.weather_override.unwrap_or(ctrl.weather);
+    let wet = water.0.film.max(water.0.puddles);
+    let sun_ok = (0.04..=0.55).contains(&atmo.sun_dir.y);
+    let strength = if weather == WeatherState::Sunny && wet > 0.20 && sun_ok {
+        ((wet - 0.20) / 0.45).min(1.0) * smooth(0.55, 0.30, atmo.sun_dir.y) * smooth(0.04, 0.14, atmo.sun_dir.y)
+    } else {
+        0.0
+    };
+    let Some(p) = player.iter().next().map(|t| t.translation) else { return };
+    for (mut tf, mut vis) in &mut bows {
+        if strength > 0.02 {
+            let anti_sun = Vec3::new(-atmo.sun_dir.x, 0.0, -atmo.sun_dir.z).normalize_or(Vec3::NEG_Z);
+            let dist = 12_000.0;
+            let pos = p + anti_sun * dist;
+            *tf = Transform::from_translation(Vec3::new(pos.x, p.y - 1_200.0, pos.z))
+                .looking_at(Vec3::new(p.x, p.y - 1_200.0, p.z), Vec3::Y)
+                .with_scale(Vec3::splat(dist * 1.15));
+            vis.set_if_neq(Visibility::Visible);
+            if let Some(mut m) = materials.get_mut(&assets.rainbow_mat) {
+                let a = (strength * 0.9).clamp(0.0, 1.0);
+                m.base_color = Color::linear_rgba(a, a, a, 1.0);
+            }
+        } else {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+    }
+}
+
+/// Smooth auto-exposure when moving between bright streets, arcades, rooms and tunnels,
+/// plus a brief warm/desaturated tint when the player is dazed from a heavy impact.
+fn adapt_exposure(
+    time: Res<Time>,
+    around: Res<Surroundings>,
+    mut cams: Query<(&mut bevy::render::view::ColorGrading, &PlayerExplorer)>,
+) {
+    let target = match around.shelter {
+        Shelter::Vault => 0.22,
+        Shelter::House { arcade: false, .. } => 0.10,
+        _ => 0.0,
+    };
+    let step = (2.2 * time.delta_secs()).min(1.0);
+    for (mut grading, ex) in &mut cams {
+        let cur = grading.global.exposure;
+        if (cur - target).abs() > 0.002 {
+            grading.global.exposure = cur + (target - cur) * step;
+        }
+        let daze = (ex.injury_daze_s / 2.2).clamp(0.0, 1.0);
+        let blood = (ex.blood_vignette_s / 2.8).clamp(0.0, 1.0);
+        let want_temp = daze * 0.35 + blood * 0.55;
+        let want_tint = blood * 0.48;
+        let want_sat = 1.0 - (daze * 0.42 + blood * 0.25).min(0.75);
+        if (grading.global.temperature - want_temp).abs() > 0.004 {
+            grading.global.temperature += (want_temp - grading.global.temperature) * step;
+        }
+        if (grading.global.tint - want_tint).abs() > 0.004 {
+            grading.global.tint += (want_tint - grading.global.tint) * step;
+        }
+        if (grading.global.post_saturation - want_sat).abs() > 0.004 {
+            grading.global.post_saturation += (want_sat - grading.global.post_saturation) * step;
+        }
+    }
+}
+
+/// Iconic Taipei 101 seven-color nightly light cycle (one color per hour).
+const TAIPEI101_COLORS: [[f32; 3]; 7] = [
+    [1.0, 0.22, 0.20], // Red
+    [1.0, 0.52, 0.12], // Orange
+    [1.0, 0.90, 0.20], // Yellow
+    [0.20, 0.92, 0.36], // Green
+    [0.18, 0.62, 1.0], // Blue
+    [0.36, 0.26, 1.0], // Indigo
+    [0.78, 0.26, 0.98], // Violet
+];
+
+fn cycle_taipei101_lights(
+    atmo: Res<Atmosphere>,
+    ctrl: Res<VehicleControlState>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    glows: Query<&MeshMaterial3d<StandardMaterial>, With<Taipei101Glow>>,
+    mut last: Local<Option<(usize, u32)>>,
+) {
+    if glows.is_empty() {
+        return;
+    }
+    let hour_idx = (ctrl.world_time_s / 3600.0).max(0.0) as usize % 7;
+    let lit_q = (atmo.night * 20.0) as u32;
+    if *last == Some((hour_idx, lit_q)) {
+        return;
+    }
+    *last = Some((hour_idx, lit_q));
+    let k = 0.9 + 4.8 * atmo.night;
+    let c = if atmo.night > 0.25 {
+        TAIPEI101_COLORS[hour_idx].map(|v| v * k)
+    } else {
+        [k, k, k]
+    };
+    for mat_h in &glows {
+        if let Some(mut m) = materials.get_mut(&mat_h.0) {
+            m.base_color = Color::linear_rgb(c[0], c[1], c[2]);
+            m.emissive = if atmo.night > 0.25 {
+                LinearRgba::rgb(c[0] * 0.65, c[1] * 0.65, c[2] * 0.65)
+            } else {
+                LinearRgba::BLACK
+            };
+        }
     }
 }
 
@@ -636,51 +929,78 @@ fn follow_player(
     }
 }
 
-/// Real lights only near the player; the lamps themselves glow through the shared material.
+/// Real lights only near the player; the lamps themselves glow through the shared material and soft halos.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn place_street_lights(
     time: Res<Time>,
     mut timer: Local<f32>,
     atmo: Res<Atmosphere>,
+    ctrl: Res<VehicleControlState>,
+    debug: Res<DebugOverlayState>,
+    assets: Res<SkyAssets>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     store: Res<WorldTileStore>,
-    player: Query<&Transform, (With<PlayerExplorer>, Without<StreetLight>)>,
-    mut lamps: Query<(&mut PointLight, &mut Transform), With<StreetLight>>,
+    player: Query<&Transform, (With<PlayerExplorer>, Without<StreetLight>, Without<LampHalo>)>,
+    mut lamps: Query<(&mut PointLight, &mut Transform), (With<StreetLight>, Without<LampHalo>)>,
+    mut halos: Query<(&LampHalo, &mut Transform, &mut Visibility), (Without<StreetLight>, Without<PlayerExplorer>)>,
+    mut spots_cache: Local<Vec<(f32, Vec3, f32, f32)>>,
 ) {
+    let Some(ptf) = player.iter().next() else { return };
+    let p = ptf.translation;
     *timer -= time.delta_secs();
-    if *timer > 0.0 || lamps.is_empty() {
+    if *timer <= 0.0 && !lamps.is_empty() {
+        *timer = 0.5;
+        spots_cache.clear();
+        if atmo.night > 0.05 {
+            for t in store.tiles_around(store.tile_of(p.x, p.z), 1) {
+                let c = store.tile_corner(t.tile.tile_id);
+                for i in t.detail.items.iter().filter(|i| matches!(i.kind, ItemKind::StreetLamp | ItemKind::HighwayLamp)) {
+                    let q = c + Vec3::new(i.pos[0] + i.dir[0] * 1.6, i.pos[2] + 7.2, -(i.pos[1] + i.dir[1] * 1.6));
+                    let d = q.distance_squared(p);
+                    if d < 90.0 * 90.0 {
+                        spots_cache.push((d, q, 900_000.0, 2.8));
+                    }
+                }
+                // The bulbs of a night market light the lane between the stalls.
+                for i in t.detail.items.iter().filter(|i| i.kind == ItemKind::FoodStall && i.variant.is_multiple_of(3)) {
+                    let q = c + Vec3::new(i.pos[0] + i.dir[0] * 1.5, i.pos[2] + 2.7, -(i.pos[1] + i.dir[1] * 1.5));
+                    let d = q.distance_squared(p);
+                    if d < 45.0 * 45.0 {
+                        spots_cache.push((d, q, 170_000.0, 1.5));
+                    }
+                }
+            }
+            spots_cache.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        let mut it = spots_cache.iter().copied();
+        for (mut l, mut tf) in &mut lamps {
+            if let Some((_, q, lumens, _)) = it.next() {
+                tf.translation = q;
+                l.intensity = lumens * atmo.night;
+            } else {
+                l.intensity = 0.0;
+            }
+        }
+    }
+    let rain = rain_strength(debug.weather_override.unwrap_or(ctrl.weather));
+    let glow = atmo.night * (0.28 + 0.72 * rain);
+    if let Some(mut m) = materials.get_mut(&assets.halo_mat) {
+        m.base_color = Color::linear_rgba(glow, glow * 0.80, glow * 0.50, 1.0);
+    }
+    if glow <= 0.02 {
+        for (_, _, mut vis) in &mut halos {
+            vis.set_if_neq(Visibility::Hidden);
+        }
         return;
     }
-    *timer = 0.5;
-    let Some(p) = player.iter().next().map(|t| t.translation) else { return };
-    let mut spots: Vec<(f32, Vec3, f32)> = Vec::new();
-    if atmo.night > 0.05 {
-        for t in store.tiles_around(store.tile_of(p.x, p.z), 1) {
-            let c = store.tile_corner(t.tile.tile_id);
-            for i in t.detail.items.iter().filter(|i| matches!(i.kind, ItemKind::StreetLamp | ItemKind::HighwayLamp)) {
-                let q = c + Vec3::new(i.pos[0] + i.dir[0] * 1.6, i.pos[2] + 7.2, -(i.pos[1] + i.dir[1] * 1.6));
-                let d = q.distance_squared(p);
-                if d < 90.0 * 90.0 {
-                    spots.push((d, q, 900_000.0));
-                }
-            }
-            // The bulbs of a night market light the lane between the stalls.
-            for i in t.detail.items.iter().filter(|i| i.kind == ItemKind::FoodStall && i.variant.is_multiple_of(3)) {
-                let q = c + Vec3::new(i.pos[0] + i.dir[0] * 1.5, i.pos[2] + 2.7, -(i.pos[1] + i.dir[1] * 1.5));
-                let d = q.distance_squared(p);
-                if d < 45.0 * 45.0 {
-                    spots.push((d, q, 170_000.0));
-                }
-            }
-        }
-        spots.sort_by(|a, b| a.0.total_cmp(&b.0));
-    }
-    let mut it = spots.into_iter();
-    for (mut l, mut tf) in &mut lamps {
-        if let Some((_, q, lumens)) = it.next() {
-            tf.translation = q;
-            l.intensity = lumens * atmo.night;
-        } else {
-            l.intensity = 0.0;
-        }
+    for (halo, mut tf, mut vis) in &mut halos {
+        let Some((_, q, _, size)) = spots_cache.get(halo.0).copied() else {
+            vis.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        let scale = size * (1.0 + 0.5 * rain);
+        *tf = Transform::from_translation(q).looking_at(p, Vec3::Y).with_scale(Vec3::splat(scale));
+        vis.set_if_neq(Visibility::Visible);
     }
 }
 

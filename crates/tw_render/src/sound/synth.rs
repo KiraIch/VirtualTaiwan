@@ -17,6 +17,8 @@ pub enum Sound {
     Waves,
     /// Rolling train.
     Train,
+    /// Summer cicada / night cricket buzz in parks and forests.
+    Cicada,
     Thunder,
     /// Calls of the acoustic pedestrian signal along the north-south and the east-west axis.
     Cuckoo,
@@ -25,25 +27,56 @@ pub enum Sound {
     BusDoor,
     /// Train entering a station.
     Arrival,
+    /// Collision thud and crunch.
+    Crash,
+    /// Short dual-tone Taiwanese car horn.
+    Horn,
+    /// Metallic railway level-crossing bell.
+    CrossingBell,
+    /// Soft walking heel-tap footstep.
+    Footstep,
+    /// Five-note Taiwan garbage truck chime motif.
+    GarbageChime,
+    /// Taiwanese emergency ambulance/police hi-lo siren wail.
+    Siren,
+    /// Double-bump bridge expansion joint "ka-thunk".
+    JointThunk,
+    /// Mechanical turn-signal relay click.
+    Blinker,
+    /// Short dry-road tire skid screech.
+    Screech,
+    /// Deep vehicle explosion boom with blast crackle.
+    Explosion,
 }
 
-pub const SOUNDS: [Sound; 11] = [
+pub const SOUNDS: [Sound; 22] = [
     Sound::Scooter,
     Sound::Car,
     Sound::Rain,
     Sound::RainIndoors,
     Sound::Waves,
     Sound::Train,
+    Sound::Cicada,
     Sound::Thunder,
     Sound::Cuckoo,
     Sound::Chirp,
     Sound::BusDoor,
     Sound::Arrival,
+    Sound::Crash,
+    Sound::Horn,
+    Sound::CrossingBell,
+    Sound::Footstep,
+    Sound::GarbageChime,
+    Sound::Siren,
+    Sound::JointThunk,
+    Sound::Blinker,
+    Sound::Screech,
+    Sound::Explosion,
 ];
 
 impl Sound {
     pub fn is_loop(self) -> bool {
-        (self as usize) <= Self::Train as usize
+        (self as usize) <= Self::Cicada as usize
     }
 }
 
@@ -169,6 +202,14 @@ pub fn render(sound: Sound) -> Vec<f32> {
             let w = n.next();
             a.run(w, 170.0) * 2.4 + b.run(w, 900.0) * 0.7 * (joint(0.05) + 0.7 * joint(0.21))
         }),
+        Sound::Cicada => seamless(3.2, |t| {
+            // Soft wind rustling through park/forest leaves (band-limited noise, zero shrill sine tones).
+            let w = n.next();
+            let rustle = b.run(w, 1_350.0) - a.run(w, 340.0);
+            let swell = 0.55 + 0.45 * (TAU * t / 3.2).sin();
+            let flutter = 0.75 + 0.25 * (TAU * t * 3.0 / 3.2).cos();
+            rustle * swell * flutter * 0.85
+        }),
         Sound::Thunder => {
             let mut roll = Low::default();
             (0..count(6.0))
@@ -223,6 +264,167 @@ pub fn render(sound: Sound) -> Vec<f32> {
                 bell(&mut v, at, hz, 0.4);
             }
             v
+        }
+        Sound::Crash => {
+            let len = 0.38;
+            let total = count(len);
+            let mut phase = 0.0f32;
+            (0..total)
+                .map(|i| {
+                    let t = i as f32 * DT;
+                    let w = n.next();
+                    let hz = 70.0 - 35.0 * (t / len).min(1.0);
+                    phase += TAU * hz * DT;
+                    let thump = phase.sin() * (-t * 14.0).exp() * 0.9;
+                    let crunch = (b.run(w, 1_900.0) - a.run(w, 260.0)) * (-t * 11.0).exp() * 0.75;
+                    let env = (t * 260.0).min(1.0) * ((len - t) / 0.025).clamp(0.0, 1.0);
+                    (thump + crunch) * env
+                })
+                .collect()
+        }
+        Sound::Horn => {
+            let len = 0.34;
+            let total = count(len);
+            (0..total)
+                .map(|i| {
+                    let t = i as f32 * DT;
+                    let env = (t / 0.02).min(1.0) * ((len - t) / 0.025).clamp(0.0, 1.0);
+                    let f1 = (TAU * 415.0 * t).sin() + 0.22 * (TAU * 830.0 * t).sin();
+                    let f2 = (TAU * 520.0 * t).sin() + 0.18 * (TAU * 1_040.0 * t).sin();
+                    (f1 + f2) * 0.42 * env
+                })
+                .collect()
+        }
+        Sound::CrossingBell => {
+            let len = 0.42;
+            let mut v = vec![0.0; count(len)];
+            bell(&mut v, 0.0, 1_240.0, 0.5);
+            bell(&mut v, 0.0, 1_860.0, 0.32);
+            bell(&mut v, 0.20, 1_240.0, 0.46);
+            bell(&mut v, 0.20, 1_860.0, 0.28);
+            for (i, s) in v.iter_mut().enumerate() {
+                let t = i as f32 * DT;
+                *s *= ((len - t) / 0.04).clamp(0.0, 1.0);
+            }
+            v
+        }
+        Sound::Footstep => {
+            let len = 0.12;
+            let total = count(len);
+            (0..total)
+                .map(|i| {
+                    let t = i as f32 * DT;
+                    let env = (t * 280.0).min(1.0) * (-t * 42.0).exp() * ((len - t) / 0.015).clamp(0.0, 1.0);
+                    let tap = a.run(n.next(), 320.0) * 1.4;
+                    let thud = (TAU * 95.0 * t).sin() * 0.6;
+                    (tap + thud) * env
+                })
+                .collect()
+        }
+        Sound::GarbageChime => {
+            // Gentle music-box 〈給愛麗絲〉 (Für Elise) opening phrase.
+            let len = 2.4;
+            let mut v = vec![0.0; count(len)];
+            let notes = [
+                (0.00, 659.3), // E5
+                (0.22, 622.3), // D#5
+                (0.44, 659.3), // E5
+                (0.66, 622.3), // D#5
+                (0.88, 659.3), // E5
+                (1.10, 493.9), // B4
+                (1.32, 587.3), // D5
+                (1.54, 523.3), // C5
+                (1.76, 440.0), // A4
+            ];
+            for (at, hz) in notes {
+                bell(&mut v, at, hz, 0.36);
+            }
+            for (i, s) in v.iter_mut().enumerate() {
+                let t = i as f32 * DT;
+                *s *= ((len - t) / 0.14).clamp(0.0, 1.0);
+            }
+            v
+        }
+        Sound::Siren => {
+            let len = 1.25;
+            let total = count(len);
+            let mut phase = 0.0f32;
+            (0..total)
+                .map(|i| {
+                    let t = i as f32 * DT;
+                    let hz = if t < 0.62 { 670.0 + 230.0 * (t / 0.62) } else { 900.0 - 230.0 * ((t - 0.62) / 0.63).min(1.0) };
+                    phase += TAU * hz * DT;
+                    let env = (t / 0.04).min(1.0) * ((len - t) / 0.06).clamp(0.0, 1.0);
+                    (phase.sin() + 0.22 * (phase * 2.0).sin()) * 0.52 * env
+                })
+                .collect()
+        }
+        Sound::JointThunk => {
+            let len = 0.20;
+            let total = count(len);
+            (0..total)
+                .map(|i| {
+                    let t = i as f32 * DT;
+                    let w = n.next();
+                    let mut bump = |at: f32, g: f32| {
+                        let d = t - at;
+                        if d < 0.0 {
+                            0.0
+                        } else {
+                            g * (-d * 65.0).exp() * ((TAU * 86.0 * d).sin() * 0.8 + a.run(w, 420.0) * 0.55)
+                        }
+                    };
+                    (bump(0.0, 1.0) + bump(0.085, 0.72)) * ((len - t) / 0.02).clamp(0.0, 1.0)
+                })
+                .collect()
+        }
+        Sound::Blinker => {
+            let len = 0.045;
+            let total = count(len);
+            (0..total)
+                .map(|i| {
+                    let t = i as f32 * DT;
+                    let w = n.next();
+                    let snap = (-t * 280.0).exp() * ((TAU * 1_900.0 * t).sin() * 0.7 + (w - a.run(w, 1_100.0)) * 0.65);
+                    let body = (-t * 110.0).exp() * (TAU * 240.0 * t).sin() * 0.45;
+                    (snap + body) * ((len - t) / 0.008).clamp(0.0, 1.0)
+                })
+                .collect()
+        }
+        Sound::Screech => {
+            let len = 0.42;
+            let total = count(len);
+            let mut phase = 0.0f32;
+            (0..total)
+                .map(|i| {
+                    let t = i as f32 * DT;
+                    let w = n.next();
+                    let hz = 1_180.0 + 190.0 * (TAU * 7.5 * t).sin() - 160.0 * (t / len);
+                    phase += TAU * hz * DT;
+                    let squeal = phase.sin() * 0.5 + (phase * 1.49).sin() * 0.25;
+                    let grit = (b.run(w, 2_800.0) - a.run(w, 950.0)) * 0.45;
+                    let env = (t / 0.03).min(1.0) * ((len - t) / 0.06).clamp(0.0, 1.0);
+                    (squeal + grit) * env
+                })
+                .collect()
+        }
+        Sound::Explosion => {
+            let len = 1.35;
+            let total = count(len);
+            let mut phase = 0.0f32;
+            (0..total)
+                .map(|i| {
+                    let t = i as f32 * DT;
+                    let w = n.next();
+                    let hz = 68.0 * (-t * 2.2).exp() + 26.0;
+                    phase += TAU * hz * DT;
+                    let boom = phase.sin() * (-t * 3.1).exp() * 1.1;
+                    let rumble = a.run(w, 160.0) * 2.6 * (-t * 2.4).exp();
+                    let crack = (b.run(w, 2_200.0) - a.0) * (-t * 8.5).exp() * 0.9;
+                    let env = (t * 450.0).min(1.0) * ((len - t) / 0.14).clamp(0.0, 1.0);
+                    (boom + rumble + crack) * env
+                })
+                .collect()
         }
     };
     let peak = out.iter().fold(1e-6f32, |m, v| m.max(v.abs()));

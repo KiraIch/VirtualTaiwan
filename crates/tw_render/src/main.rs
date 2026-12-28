@@ -80,17 +80,14 @@ fn load_default_manifest() -> AssetManifestV1 {
 /// A frame consists of several hundred tiny systems, and handing each to a worker thread costs more than it
 /// saves (measured: about 10 % more processor time and longer frames on a busy machine). Rendering still runs
 /// beside the simulation on its own thread, and heavy work uses the task pools directly.
+///
+/// The render app keeps its executor: it creates window surfaces in systems that have to run on the main
+/// thread, and only the multi-threaded executor sends them there (macOS panics otherwise).
 #[cfg(not(target_arch = "wasm32"))]
 fn run_systems_in_sequence(app: &mut App) {
     use bevy::ecs::schedule::{Schedules, SingleThreadedExecutor};
-    let sequential = |world: &mut World| {
-        for (_, schedule) in world.resource_mut::<Schedules>().iter_mut() {
-            schedule.set_executor(SingleThreadedExecutor::new());
-        }
-    };
-    sequential(app.world_mut());
-    if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
-        sequential(render_app.world_mut());
+    for (_, schedule) in app.world_mut().resource_mut::<Schedules>().iter_mut() {
+        schedule.set_executor(SingleThreadedExecutor::new());
     }
 }
 

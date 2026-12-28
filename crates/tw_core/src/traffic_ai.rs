@@ -134,6 +134,11 @@ pub struct VehicleWorldPose {
     pub signal: Option<Side>,
     /// On an emergency run.
     pub siren: bool,
+    /// Knock-fly ballistic offset `[east, north, up]` (m) and tumble spin (rad).
+    pub launch_off: [f32; 3],
+    pub launch_spin: f32,
+    pub burning: bool,
+    pub exploded: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +184,12 @@ pub struct TrafficVehicle {
     pub siren_s: f64,
     /// Remaining time at the kerb to let an emergency vehicle pass.
     pub make_way_s: f64,
+    pub damage: f32,
+    pub burning_s: f32,
+    pub exploded: bool,
+    pub launch_vel: [f32; 3],
+    pub launch_off: [f32; 3],
+    pub launch_spin: f32,
 }
 
 /// Headless traffic simulator executing AI vehicles on `RoadGraph`.
@@ -194,6 +205,7 @@ pub struct TrafficSimulator {
     pub max_wait_s: f64,
     /// People and the player's vehicle; drivers stop for them. Refreshed by the client before each step.
     pub blockers: Vec<Blocker>,
+    pending_explosions: Vec<[f64; 3]>,
     rng: SplitMix64,
     parking_cooldown_s: f64,
     siren_cooldown_s: f64,
@@ -347,9 +359,110 @@ impl TrafficSimulator {
                 braking: v.brake_s > 0.0,
                 signal: v.signal,
                 siren: v.siren_s > 0.0,
+                launch_off: v.launch_off,
+                launch_spin: v.launch_spin,
+                burning: v.burning_s > 0.0,
+                exploded: v.exploded,
             });
         }
         out
+    }
+
+    /// Drain world positions `[east, north, z]` of vehicles that exploded since the last call.
+    pub fn take_explosions(&mut self) -> Vec<[f64; 3]> {
+        std::mem::take(&mut self.pending_explosions)
+    }
+
+    /// Briefly halt an AI vehicle and light its brake lamps after a player collision.
+    pub fn bump_vehicle(&mut self, id: usize) {
+        if let Some(v) = self.vehicles.iter_mut().find(|v| v.id == id) {
+            v.speed_mps = 0.0;
+            v.brake_s = 1.8;
+            v.blocked_s = 0.0;
+        }
+    }
+
+    /// Damage, knock-fly, ignite, or detonate an AI vehicle after an impact.
+    /// Light bumps cause minor scrapes only; repeated or high-speed crashes ignite and explode.
+    pub fn hit_vehicle(&mut self, graph: &RoadGraph, id: usize, dir: [f32; 2], impact_speed_mps: f32) {
+        let len = dir[0].hypot(dir[1]).max(1e-4);
+        let (ux, uy) = (dir[0] / len, dir[1] / len);
+        let Some(pos) = self.vehicle_world_poses(graph).into_iter().find(|p| p.id == id) else {
+            return;
+        };
+        let Some(v) = self.vehicles.iter_mut().find(|v| v.id == id) else {
+            return;
+        };
+        v.speed_mps = 0.0;
+        v.brake_s = 2.0;
+        v.blocked_s = 0.0;
+        if impact_speed_mps < 7.5 {
+            v.damage = (v.damage + (impact_speed_mps / 100.0).clamp(0.02, 0.07)).min(1.5);
+            return;
+        }
+        v.damage = (v.damage + ((impact_speed_mps - 6.5) / 36.0).clamp(0.06, 0.38)).min(1.5);
+        if impact_speed_mps > 9.5 {
+            let push = (impact_speed_mps * 0.65).clamp(3.5, 13.0);
+            v.launch_vel = [ux * push, uy * push, (impact_speed_mps * 0.38).clamp(2.4, 8.2)];
+        }
+        if !v.exploded && v.damage >= 1.15 {
+            v.exploded = true;
+            v.burning_s = 0.0;
+            v.launch_vel[2] = v.launch_vel[2].max(9.5);
+            self.pending_explosions.push([pos.position[0], pos.position[1], f64::from(pos.z)]);
+        } else if !v.exploded && v.damage >= 0.78 && v.burning_s <= 0.0 {
+            v.burning_s = 5.5;
+        }
+    }
+
+    /// Cool down and extinguish burning vehicles within `radius_m` of `center`.
+    pub fn extinguish_near(&mut self, graph: &RoadGraph, center: [f64; 2], radius_m: f64) -> usize {
+        let mut count = 0usize;
+        let ids: Vec<usize> = self
+            .vehicle_world_poses(graph)
+            .into_iter()
+            .filter(|p| p.burning && (p.position[0] - center[0]).hypot(p.position[1] - center[1]) < radius_m)
+            .map(|p| p.id)
+            .collect();
+        for v in &mut self.vehicles {
+            if ids.contains(&v.id) && v.burning_s > 0.0 {
+                v.burning_s = 0.0;
+                v.damage = v.damage.min(0.5);
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Clear exploded vehicle wrecks within `radius_m` of `center` (called when a tow truck arrives).
+    pub fn clear_wreck_near(&mut self, graph: &RoadGraph, center: [f64; 2], radius_m: f64) -> usize {
+        let ids: Vec<usize> = self
+            .vehicle_world_poses(graph)
+            .into_iter()
+            .filter(|p| p.exploded && (p.position[0] - center[0]).hypot(p.position[1] - center[1]) < radius_m)
+            .map(|p| p.id)
+            .collect();
+        let before = self.vehicles.len();
+        self.vehicles.retain(|v| !ids.contains(&v.id));
+        before - self.vehicles.len()
+    }
+
+    /// Blast nearby AI vehicles from an explosion center (enabling chain reactions).
+    pub fn blast(&mut self, graph: &RoadGraph, center: [f64; 2], radius_m: f64) {
+        let poses = self.vehicle_world_poses(graph);
+        let mut hits = Vec::new();
+        for p in poses {
+            let dx = p.position[0] - center[0];
+            let dy = p.position[1] - center[1];
+            let d = dx.hypot(dy);
+            if d > 0.2 && d < radius_m {
+                let falloff = (1.0 - d / radius_m) as f32;
+                hits.push((p.id, [(dx / d) as f32, (dy / d) as f32], (14.0 * falloff).max(5.5)));
+            }
+        }
+        for (id, dir, spd) in hits {
+            self.hit_vehicle(graph, id, dir, spd);
+        }
     }
 
     /// Compute curbside world-space poses for active red-line illegal parking hazards.
@@ -396,6 +509,7 @@ impl TrafficSimulator {
             completed_edge_trips: 0,
             max_wait_s: 0.0,
             blockers: Vec::new(),
+            pending_explosions: Vec::new(),
             rng,
             parking_cooldown_s: 20.0,
             siren_cooldown_s: 45.0,
@@ -559,8 +673,50 @@ impl TrafficSimulator {
             }
         }
 
+        let mut new_blasts: Vec<[f64; 3]> = Vec::new();
         for (vi, v) in self.vehicles.iter_mut().enumerate() {
             let edge = &graph.edges[v.edge_id];
+            // Advance ballistic knock-fly physics even for burning/exploded vehicles.
+            if v.launch_off[2] > 0.0 || v.launch_vel[2] > 0.0 || v.launch_vel[0].hypot(v.launch_vel[1]) > 0.1 {
+                v.launch_off[0] = (v.launch_off[0] + v.launch_vel[0] * dt_s as f32).clamp(-24.0, 24.0);
+                v.launch_off[1] = (v.launch_off[1] + v.launch_vel[1] * dt_s as f32).clamp(-24.0, 24.0);
+                v.launch_off[2] += v.launch_vel[2] * dt_s as f32;
+                v.launch_vel[2] -= 12.0 * dt_s as f32;
+                if v.launch_off[2] > 0.0 {
+                    v.launch_spin += 4.2 * dt_s as f32;
+                } else {
+                    v.launch_off[2] = 0.0;
+                    if v.launch_vel[2] < -3.0 {
+                        v.launch_vel[2] = -v.launch_vel[2] * 0.35;
+                    } else {
+                        v.launch_vel[2] = 0.0;
+                    }
+                    let g_drag = (-5.5 * dt_s as f32).exp();
+                    v.launch_vel[0] *= g_drag;
+                    v.launch_vel[1] *= g_drag;
+                }
+            }
+            if v.burning_s > 0.0 && !v.exploded {
+                v.burning_s -= dt_s as f32;
+                v.speed_mps = 0.0;
+                if v.burning_s <= 0.0 {
+                    v.burning_s = 0.0;
+                    v.exploded = true;
+                    v.launch_vel[2] = v.launch_vel[2].max(9.5);
+                    let a = graph.nodes[edge.from].position;
+                    let b = graph.nodes[edge.to].position;
+                    let t = (v.progress_m / edge.length_m.max(1e-6)).clamp(0.0, 1.0);
+                    let bx = a[0] + (b[0] - a[0]) * t + f64::from(v.launch_off[0]);
+                    let by = a[1] + (b[1] - a[1]) * t + f64::from(v.launch_off[1]);
+                    let bz = f64::from(edge.z[0] + (edge.z[1] - edge.z[0]) * t as f32);
+                    new_blasts.push([bx, by, bz]);
+                }
+                continue;
+            }
+            if v.exploded {
+                v.speed_mps = 0.0;
+                continue;
+            }
             if blocked[vi] {
                 v.blocked_s += dt_s;
             } else {
@@ -681,6 +837,12 @@ impl TrafficSimulator {
             }
             v.progress_m = v.progress_m.min(graph.edges[v.edge_id].length_m);
         }
+        if !new_blasts.is_empty() {
+            for b in &new_blasts {
+                self.pending_explosions.push(*b);
+                self.blast(graph, [b[0], b[1]], 14.0);
+            }
+        }
     }
 }
 
@@ -712,6 +874,12 @@ fn new_vehicle(graph: &RoadGraph, rng: &mut SplitMix64, id: usize) -> TrafficVeh
         next_edge: None,
         siren_s: 0.0,
         make_way_s: 0.0,
+        damage: 0.0,
+        burning_s: 0.0,
+        exploded: false,
+        launch_vel: [0.0; 3],
+        launch_off: [0.0; 3],
+        launch_spin: 0.0,
     }
 }
 
@@ -887,6 +1055,12 @@ mod tests {
                 next_edge: None,
                 siren_s: 0.0,
                 make_way_s: 0.0,
+                damage: 0.0,
+                burning_s: 0.0,
+                exploded: false,
+                launch_vel: [0.0; 3],
+                launch_off: [0.0; 3],
+                launch_spin: 0.0,
             });
         }
         // A broken-down leader: rewind it every step.
@@ -918,6 +1092,12 @@ mod tests {
             next_edge: None,
             siren_s: 0.0,
             make_way_s: 0.0,
+            damage: 0.0,
+            burning_s: 0.0,
+            exploded: false,
+            launch_vel: [0.0; 3],
+            launch_off: [0.0; 3],
+            launch_spin: 0.0,
         });
         let start = sim.vehicle_world_poses(&graph)[0].position;
         let person = [start[0], start[1] + 45.0];
@@ -1049,6 +1229,10 @@ mod tests {
             braking: false,
             signal: None,
             siren: false,
+            launch_off: [0.0; 3],
+            launch_spin: 0.0,
+            burning: false,
+            exploded: false,
         };
         let me = pose(0, 0.0, 0.0, 5.0);
         assert!(left_is_taken(&me, &[me, pose(1, -3.0, -5.0, 5.0)]));
@@ -1093,5 +1277,27 @@ mod tests {
         assert!(sim.vehicles.len() == 90 && near(&sim) == before);
         let ids: std::collections::HashSet<_> = sim.vehicles.iter().map(|v| v.id).collect();
         assert_eq!(ids.len(), 90);
+    }
+
+    #[test]
+    fn vehicle_damage_ignites_and_explodes() {
+        let graph = sample_graph();
+        let mut sim = lone_car(40.0, 0.0);
+        let id = sim.vehicles[0].id;
+        // Light bump must NOT ignite or launch the vehicle.
+        sim.hit_vehicle(&graph, id, [1.0, 0.0], 5.0);
+        assert_eq!(sim.vehicles[0].burning_s, 0.0);
+        assert_eq!(sim.vehicles[0].launch_vel[2], 0.0);
+        // Repeated heavy crashes should ignite, then explode after countdown.
+        for _ in 0..3 {
+            sim.hit_vehicle(&graph, id, [1.0, 0.0], 18.0);
+        }
+        assert!(sim.vehicles[0].burning_s > 0.0 && !sim.vehicles[0].exploded);
+        assert!(sim.vehicles[0].launch_vel[2] > 2.0);
+        for _ in 0..140 {
+            sim.step(&graph, 0.05, 0.0, 0.0);
+        }
+        assert!(sim.vehicles[0].exploded);
+        assert!(!sim.take_explosions().is_empty());
     }
 }

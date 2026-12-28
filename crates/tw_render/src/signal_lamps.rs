@@ -52,11 +52,25 @@ fn lit(heads: [Head; 2], beat: bool) -> UVec4 {
     UVec4::from_array(w)
 }
 
+/// Flashing-amber fallback pattern used on minor junctions late at night (`01:00–04:59`).
+fn flashing_amber(beat: bool) -> UVec4 {
+    let bits = if beat { (1 << (VEHICLES + 1)) | (1 << (VEHICLES + 4)) } else { 0 };
+    UVec4::new(bits, 0, 0, 0)
+}
+
 /// Switches the lamps; the material only changes when one of them does.
 pub fn switch(ctrl: Res<VehicleControlState>, palette: Res<SharedVisualPalette>, mut materials: ResMut<Assets<SignalMaterial>>, mut last: Local<[UVec4; 16]>) {
     let half_seconds = (ctrl.world_time_s * 2.0).floor();
     let beat = half_seconds.rem_euclid(2.0) < 1.0;
-    let now: [UVec4; 16] = std::array::from_fn(|g| lit(heads(SIGNAL_CYCLE_S, g as u8 % OFFSET_GROUPS, half_seconds * 0.5), beat));
+    let hour = ((ctrl.world_time_s / 3600.0) as u32) % 24;
+    let late_night = (1..5).contains(&hour);
+    let now: [UVec4; 16] = std::array::from_fn(|g| {
+        if late_night && g.is_multiple_of(3) {
+            flashing_amber(beat)
+        } else {
+            lit(heads(SIGNAL_CYCLE_S, g as u8 % OFFSET_GROUPS, half_seconds * 0.5), beat)
+        }
+    });
     if *last != now {
         if let Some(mut m) = materials.get_mut(&palette.signal_mat) {
             m.lit = now;
@@ -110,17 +124,17 @@ pub fn mast(group: u8, axis: usize) -> MeshBuf {
     };
     let a = axis as u32 * 3;
     // Drivers see red on the left and green on the right.
-    for (k, x, col) in [(0, -4.55, GREEN), (1, -4.10, YELLOW), (2, -3.65, RED)] {
-        add(VEHICLES + a + k, Vec3::new(x, 5.98, -0.15), build(&|m| disc(m, Vec2::ZERO, 0.17, 10, col)));
+    for (k, x, col) in [(0, -4.58, GREEN), (1, -4.10, YELLOW), (2, -3.62, RED)] {
+        add(VEHICLES + a + k, Vec3::new(x, 5.98, -0.17), build(&|m| disc(m, Vec2::ZERO, 0.21, 12, col)));
     }
     // People who walk towards the mast move along the same axis as the traffic beside them.
-    let (lower, upper) = (Vec3::new(0.0, 2.36, -0.33), Vec3::new(0.0, 2.8, -0.33));
+    let (lower, upper) = (Vec3::new(0.0, 2.34, -0.35), Vec3::new(0.0, 2.82, -0.35));
     add(PEOPLE + a, lower, build(&|m| person(m, 1.0, GREEN)));
     add(PEOPLE + a + 1, lower, build(&|m| person(m, -0.45, GREEN)));
     add(PEOPLE + a + 2, upper, build(&|m| person(m, 0.0, RED)));
-    const W: f32 = 0.055;
-    const T: f32 = 0.013;
-    for (digit, x) in [(0, -0.085), (1, 0.085)] {
+    const W: f32 = 0.065;
+    const T: f32 = 0.016;
+    for (digit, x) in [(0, -0.095), (1, 0.095)] {
         let bars = [
             ([-W, W], [0.29, 0.29]),
             ([W, W], [0.16, 0.28]),
@@ -166,5 +180,11 @@ mod tests {
             let bits: std::collections::HashSet<u32> = m.uv.iter().map(|uv| uv[1] as u32).collect();
             assert_eq!(bits.len(), 3 + 3 + 14);
         }
+    }
+
+    #[test]
+    fn flashing_amber_blinks_both_yellow_lamps() {
+        assert_eq!(flashing_amber(true), UVec4::new((1 << 1) | (1 << 4), 0, 0, 0));
+        assert_eq!(flashing_amber(false), UVec4::ZERO);
     }
 }

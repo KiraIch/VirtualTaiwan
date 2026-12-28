@@ -18,10 +18,11 @@ use crate::collision::TileColliders;
 use crate::landmarks;
 use crate::lots;
 use crate::map_chunk::{
-    Cover, MapChunk, MapName, PoiKind, RailKind, ShopKind, ROAD_BUS_LANE, ROAD_INFLUENCE_M, ROAD_LINK,
+    ChunkLevel, Cover, MapChunk, MapName, MapView, PoiKind, RailKind, ShopKind, ROAD_BUS_LANE, ROAD_INFLUENCE_M, ROAD_LINK,
 };
 use crate::pcg_interior::SplitMix64;
-use crate::road_surface::{stand_height, RoadSurface};
+use crate::road_level::{smoothstep, Leveller};
+use crate::road_surface::{stand_height, Bore, RoadSurface};
 use crate::street_layout::{self, SignText, StreetItem};
 use crate::world_region::{generate_regional_tile, world_region_to_latlon};
 
@@ -79,6 +80,8 @@ pub struct JunctionArm {
     pub dir: [f32; 2],
     pub half_width: f32,
     pub road: usize,
+    /// Rise per meter of the road on its way out of the junction.
+    pub grade: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -209,8 +212,8 @@ pub struct WorldTile {
 }
 
 impl WorldTile {
-    fn assemble(tile: TileV1, detail: TileDetail) -> Self {
-        let surface = RoadSurface::build(&tile.roads, &detail.roads, &detail.junctions, &detail.ground);
+    fn assemble(tile: TileV1, detail: TileDetail, bores: &[Bore]) -> Self {
+        let surface = RoadSurface::build(&tile.roads, &detail.roads, &detail.junctions, &detail.ground, bores);
         let solids = TileColliders::build(&tile, &detail);
         Self { tile, detail, surface, solids }
     }
@@ -245,11 +248,6 @@ pub fn point_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> (f32, f32) {
     };
     let (ex, ey) = (p[0] - a[0] - dx * t, p[1] - a[1] - dy * t);
     ((ex * ex + ey * ey).sqrt(), t)
-}
-
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// Point with an optional elevation, tile-local.
@@ -321,15 +319,20 @@ fn clip_to_tile(pts: &[LinePoint]) -> Vec<Vec<LinePoint>> {
 struct Carve {
     a: [f32; 2],
     b: [f32; 2],
-    /// Fixed elevations, or `None` to follow the natural ground under the centerline.
-    z: Option<[f32; 2]>,
+    z: [f32; 2],
     half: f32,
 }
 
-/// Assemble the tile `tid`. `city` wins where present; `region` covers the rest of the island.
+/// [`build_tile_in`] for a tile whose neighbour chunks do not matter.
 pub fn build_world_tile(tid: [i32; 2], region: Option<&MapChunk>, city: Option<&MapChunk>) -> WorldTile {
-    let city = city.filter(|c| c.contains_tile(tid));
-    let region = region.filter(|c| c.contains_tile(tid));
+    build_tile_in(tid, &MapView::new(region.into_iter().chain(city)))
+}
+
+/// Assemble the tile `tid`. City chunks win where present; region chunks cover the rest of the island.
+/// Tiles meet seamlessly when the view holds everything listed by [`MapView::needs`].
+pub fn build_tile_in(tid: [i32; 2], map: &MapView) -> WorldTile {
+    let city = map.chunk(ChunkLevel::City, tid);
+    let region = map.chunk(ChunkLevel::Region, tid);
     let Some(src) = city.or(region) else {
         return fallback_tile(tid);
     };
@@ -339,11 +342,17 @@ pub fn build_world_tile(tid: [i32; 2], region: Option<&MapChunk>, city: Option<&
         (origin[0] - chunk_origin[0]) as f32,
         (origin[1] - chunk_origin[1]) as f32,
     ];
-    let base = |x: f32, y: f32| src.height_local(x + off[0], y + off[1]);
+    let base = |x: f32, y: f32| map.height(tid, [x, y]).unwrap_or_else(|| src.height_local(x + off[0], y + off[1]));
+    let cover = |x: f32, y: f32| map.cover(tid, [x, y]).unwrap_or_else(|| src.cover_local(x + off[0], y + off[1]));
 
     let mut tile = empty_tile(tid, origin);
     let mut roads: Vec<TileRoad> = Vec::new();
     let mut carves: Vec<Carve> = Vec::new();
+
+    let level = Leveller { roads: &src.roads, joints: &src.joints, base: |x, y| base(x - off[0], y - off[1]) };
+    let mut bores: Vec<Bore> = Vec::new();
+    let mut decks: Vec<Carve> = Vec::new();
+    let mut mouths: Vec<Carve> = Vec::new();
 
     for (idx, road) in src.roads_near_tile(tid) {
         let structure = if road.is_tunnel() {
@@ -359,12 +368,40 @@ pub fn build_world_tile(tid: [i32; 2], region: Option<&MapChunk>, city: Option<&
             .enumerate()
             .map(|(i, p)| ([p[0] - off[0], p[1] - off[1]], road.z.as_ref().map(|z| z[i])))
             .collect();
+        let settle = |profile: &mut Vec<[f32; 3]>| {
+            for p in profile {
+                p[2] = level.height(idx as usize, [p[0] + off[0], p[1] + off[1]], p[2]);
+            }
+        };
+        // Carved before clipping: the terrain on both sides of a tile border has to see the same roads.
         if structure == RoadStructure::Ground {
-            push_carves(&mut carves, &pts, road.width_m * 0.5);
+            for run in pts.windows(2).filter(|w| shapes_tile(w[0].0, w[1].0)) {
+                let mut run = densify(run, 8.0, &base);
+                settle(&mut run);
+                push_carves(&mut carves, &run, road.width_m * 0.5);
+            }
+        }
+        if structure == RoadStructure::Bridge {
+            let mut line = densify(&pts, 8.0, &base);
+            settle(&mut line);
+            push_carves(&mut decks, &line, road.width_m * 0.5);
+        }
+        if structure == RoadStructure::Tunnel {
+            let mut line = densify(&pts, 8.0, &base);
+            settle(&mut line);
+            // Where the tunnel surfaces, its road meets the one outside at ground level.
+            let n = line.len();
+            for (end, next) in [(line[0], line[1]), (line[n - 1], line[n - 2])] {
+                if base(end[0], end[1]) - end[2] < 1.0 {
+                    push_carves(&mut mouths, &[end, next], road.width_m * 0.5);
+                }
+            }
+            bores.push(Bore { line, half: road.width_m * 0.5 });
         }
         let name = src.name(road.name);
         for (piece, line) in clip_to_tile(&pts).into_iter().enumerate() {
-            let profile = densify(&line, 8.0, &base);
+            let mut profile = densify(&line, 8.0, &base);
+            settle(&mut profile);
             tile.roads.push(RoadSegment {
                 id: format!("{}_{idx}_{piece}", src.level as u8),
                 name: name.map_or_else(|| road.route.clone().unwrap_or_default(), |n| n.zh.clone()),
@@ -405,7 +442,8 @@ pub fn build_world_tile(tid: [i32; 2], region: Option<&MapChunk>, city: Option<&
             .map(|(p, z)| ([p[0] - off[0], p[1] - off[1]], Some(*z)))
             .collect();
         if structure == RoadStructure::Ground {
-            push_carves(&mut carves, &pts, 3.0);
+            let line: Vec<[f32; 3]> = rail.pts.iter().zip(&rail.z).map(|(p, z)| [p[0] - off[0], p[1] - off[1], *z]).collect();
+            push_carves(&mut carves, &line, 3.0);
         }
         for line in clip_to_tile(&pts) {
             rails.push(TileRail {
@@ -417,7 +455,31 @@ pub fn build_world_tile(tid: [i32; 2], region: Option<&MapChunk>, city: Option<&
         }
     }
 
-    let ground = build_ground(src, off, &carves, &base);
+    if city.is_none() {
+        // Regional chunks leave out minor streets; those across the border still shape the ground on this side.
+        for c in map.chunks(ChunkLevel::City) {
+            let o = c.origin_m();
+            let shift = [0, 1].map(|k| (o[k] - origin[k]) as f32);
+            let level = Leveller { roads: &c.roads, joints: &c.joints, base: |x, y| base(x + shift[0], y + shift[1]) };
+            for (i, road) in c.roads.iter().enumerate() {
+                if road.is_bridge() || road.is_tunnel() || matches!(road.class, RoadClass::Motorway | RoadClass::Arterial | RoadClass::Secondary) {
+                    continue;
+                }
+                for w in road.pts.windows(2) {
+                    let run = [w[0], w[1]].map(|p| ([p[0] + shift[0], p[1] + shift[1]], None));
+                    if shapes_tile(run[0].0, run[1].0) {
+                        let mut run = densify(&run, 8.0, &base);
+                        for p in &mut run {
+                            p[2] = level.height(i, [p[0] - shift[0], p[1] - shift[1]], p[2]);
+                        }
+                        push_carves(&mut carves, &run, road.width_m * 0.5);
+                    }
+                }
+            }
+        }
+    }
+
+    let ground = build_ground(src, &carves, &decks, &mouths, &base, &cover);
     let signals: Vec<[f32; 2]> = src
         .pois_in_tile(tid)
         .filter(|p| p.kind == PoiKind::TrafficSignal)
@@ -464,7 +526,7 @@ pub fn build_world_tile(tid: [i32; 2], region: Option<&MapChunk>, city: Option<&
     detail.waterside = Waterside::of_tile(&tile, &detail.roads, &detail.ground);
     street_layout::furnish(&mut tile, &mut detail, src, off);
     finish_terrain(&mut tile, &detail.ground);
-    WorldTile::assemble(tile, detail)
+    WorldTile::assemble(tile, detail, &bores)
 }
 
 fn empty_tile(tid: [i32; 2], origin: [f64; 2]) -> TileV1 {
@@ -499,24 +561,19 @@ fn finish_terrain(tile: &mut TileV1, ground: &GroundGrid) {
     };
 }
 
-fn push_carves(out: &mut Vec<Carve>, pts: &[LinePoint], half: f32) {
+/// Whether a piece of road can shape the ground of the tile.
+fn shapes_tile(a: [f32; 2], b: [f32; 2]) -> bool {
     let reach = ROAD_INFLUENCE_M;
-    for w in pts.windows(2) {
-        let (a, b) = (w[0].0, w[1].0);
-        if a[0].min(b[0]) > SIZE + reach
-            || a[0].max(b[0]) < -reach
-            || a[1].min(b[1]) > SIZE + reach
-            || a[1].max(b[1]) < -reach
-        {
-            continue;
-        }
-        out.push(Carve {
-            a,
-            b,
-            z: w[0].1.zip(w[1].1).map(|(za, zb)| [za, zb]),
-            half,
-        });
-    }
+    a[0].min(b[0]) <= SIZE + reach && a[0].max(b[0]) >= -reach && a[1].min(b[1]) <= SIZE + reach && a[1].max(b[1]) >= -reach
+}
+
+fn push_carves(out: &mut Vec<Carve>, pts: &[[f32; 3]], half: f32) {
+    out.extend(pts.windows(2).filter(|w| shapes_tile([w[0][0], w[0][1]], [w[1][0], w[1][1]])).map(|w| Carve {
+        a: [w[0][0], w[0][1]],
+        b: [w[1][0], w[1][1]],
+        z: [w[0][2], w[1][2]],
+        half,
+    }));
 }
 
 /// Resample so no step exceeds `max_step` and fill heights from the ground where none are given.
@@ -542,7 +599,7 @@ fn densify(line: &[LinePoint], max_step: f32, base: &impl Fn(f32, f32) -> f32) -
     out
 }
 
-fn build_ground(src: &MapChunk, off: [f32; 2], carves: &[Carve], base: &impl Fn(f32, f32) -> f32) -> GroundGrid {
+fn build_ground(src: &MapChunk, carves: &[Carve], decks: &[Carve], mouths: &[Carve], base: &impl Fn(f32, f32) -> f32, cover_of: &impl Fn(f32, f32) -> Cover) -> GroundGrid {
     let n = GROUND_RES;
     let mut heights = vec![0.0f32; n * n];
     let mut water = vec![NO_WATER; n * n];
@@ -556,7 +613,7 @@ fn build_ground(src: &MapChunk, off: [f32; 2], carves: &[Carve], base: &impl Fn(
     while probe <= SIZE + reach && !any_wet {
         let mut q = -reach;
         while q <= SIZE + reach {
-            if src.cover_local(probe + off[0], q + off[1]).is_wet() {
+            if cover_of(probe, q).is_wet() {
                 any_wet = true;
                 break;
             }
@@ -570,11 +627,11 @@ fn build_ground(src: &MapChunk, off: [f32; 2], carves: &[Carve], base: &impl Fn(
             let (x, y) = (col as f32 * GROUND_STEP, row as f32 * GROUND_STEP);
             let i = row * n + col;
             let natural = base(x, y);
-            cover[i] = src.cover_local(x + off[0], y + off[1]);
+            cover[i] = cover_of(x, y);
             let mut h = natural;
 
             // Follow the closest road or railway.
-            let mut best: Option<(f32, f32)> = None;
+            let mut best: Option<(f32, f32, f32)> = None;
             for c in carves {
                 let edge = c.half + 20.0;
                 if x < c.a[0].min(c.b[0]) - edge
@@ -586,17 +643,33 @@ fn build_ground(src: &MapChunk, off: [f32; 2], carves: &[Carve], base: &impl Fn(
                 }
                 let (d, t) = point_segment([x, y], c.a, c.b);
                 let d = (d - c.half).max(0.0);
-                if d < 20.0 && best.is_none_or(|(bd, _)| d < bd) {
-                    let z = match c.z {
-                        Some([za, zb]) => za + (zb - za) * t,
-                        None => base(c.a[0] + (c.b[0] - c.a[0]) * t, c.a[1] + (c.b[1] - c.a[1]) * t),
-                    };
-                    best = Some((d, z));
+                // On several carriageways at once the widest one decides, like at the joints of the roads.
+                if d < 20.0 && best.is_none_or(|(bd, half, _)| d < bd || (d == bd && c.half > half)) {
+                    best = Some((d, c.half, c.z[0] + (c.z[1] - c.z[0]) * t));
                 }
             }
-            if let Some((d, z)) = best {
+            if let Some((d, _, z)) = best {
                 let k = 1.0 - smoothstep(7.0, 20.0, d);
                 h = natural + (z - 0.12 - natural) * k;
+            }
+            // Hillsides are dug away where they would bulge through a bridge deck.
+            if best.is_none_or(|(d, _, _)| d > 0.0) {
+                for c in decks {
+                    let (d, t) = point_segment([x, y], c.a, c.b);
+                    let z = c.z[0] + (c.z[1] - c.z[0]) * t - 0.3;
+                    let k = 1.0 - smoothstep(9.0, 24.0, d - c.half);
+                    if h > z && k > 0.0 {
+                        h += (z - h) * k;
+                    }
+                }
+            }
+            // So are those in front of a tunnel, even if another road runs right above its mouth.
+            for c in mouths {
+                let (d, _) = point_segment([x, y], c.a, c.a);
+                let k = 1.0 - smoothstep(9.0, 16.0, d - c.half);
+                if h > c.z[0] - 0.12 && k > 0.0 {
+                    h += (c.z[0] - 0.12 - h) * k;
+                }
             }
 
             if any_wet {
@@ -607,7 +680,7 @@ fn build_ground(src: &MapChunk, off: [f32; 2], carves: &[Carve], base: &impl Fn(
                         let (sx, sy) = (x + ox as f32 * cell, y + oy as f32 * cell);
                         let weight = if ox == 0 && oy == 0 { 2.0 } else { 1.0 };
                         total += weight;
-                        let c = src.cover_local(sx + off[0], sy + off[1]);
+                        let c = cover_of(sx, sy);
                         if c.is_wet() {
                             wet += weight;
                             level += weight * base(sx, sy);
@@ -641,6 +714,25 @@ fn build_ground(src: &MapChunk, off: [f32; 2], carves: &[Carve], base: &impl Fn(
     }
 }
 
+/// Rise per meter of a road over the first `reach` meters from `pos` towards `dir`.
+fn grade_out(profile: &[[f32; 3]], pos: [f32; 2], dir: [f32; 2], reach: f32) -> f32 {
+    let dist = |p: &[f32; 3]| (p[0] - pos[0]).hypot(p[1] - pos[1]);
+    let Some(from) = (0..profile.len()).min_by(|a, b| dist(&profile[*a]).total_cmp(&dist(&profile[*b]))) else { return 0.0 };
+    let along = |p: &[f32; 3]| (p[0] - pos[0]) * dir[0] + (p[1] - pos[1]) * dir[1];
+    let ahead = profile.get(from + 1).is_some_and(|p| along(p) > 0.7 * dist(p));
+    let rest: Vec<&[f32; 3]> = if ahead { profile[from..].iter().collect() } else { profile[..=from].iter().rev().collect() };
+    let mut last = (0.0, rest[0][2]);
+    for p in &rest[1..] {
+        let d = dist(p);
+        if d >= reach {
+            let k = (reach - last.0) / (d - last.0).max(1e-3);
+            return (last.1 + (p[2] - last.1) * k - rest[0][2]) / reach;
+        }
+        last = (d, p[2]);
+    }
+    if last.0 > 1.0 { (last.1 - rest[0][2]) / last.0 } else { 0.0 }
+}
+
 fn find_junctions(segs: &[RoadSegment], extra: &[TileRoad], signals: &[[f32; 2]], city: bool) -> Vec<Junction> {
     let key = |p: [f64; 2]| ((p[0] * 5.0).round() as i32, (p[1] * 5.0).round() as i32);
     let mut nodes: HashMap<(i32, i32), Vec<JunctionArm>> = HashMap::new();
@@ -660,13 +752,14 @@ fn find_junctions(segs: &[RoadSegment], extra: &[TileRoad], signals: &[[f32; 2]]
                         dir: [dx / len, dy / len],
                         half_width: road.width_m * 0.5,
                         road: ri,
+                        grade: 0.0,
                     });
                 }
             }
         }
     }
     let mut out: Vec<Junction> = Vec::new();
-    for ((kx, ky), arms) in nodes {
+    for ((kx, ky), mut arms) in nodes {
         if arms.len() < 3 {
             continue;
         }
@@ -684,6 +777,10 @@ fn find_junctions(segs: &[RoadSegment], extra: &[TileRoad], signals: &[[f32; 2]]
                 d(a).total_cmp(&d(b))
             })
             .map_or(0.0, |p| p[2]);
+        let r = arms.iter().map(|a| a.half_width).fold(1.0, f32::max);
+        for a in &mut arms {
+            a.grade = grade_out(&extra[a.road].profile, pos, a.dir, r);
+        }
         out.push(Junction {
             pos,
             z,
@@ -1009,7 +1106,7 @@ fn fallback_tile(tid: [i32; 2]) -> WorldTile {
             synthetic: true,
         });
     }
-    WorldTile::assemble(tile, detail)
+    WorldTile::assemble(tile, detail, &[])
 }
 
 #[cfg(test)]
@@ -1106,5 +1203,124 @@ mod tests {
         assert!(!t.detail.buildings[i].synthetic);
         // The avenue runs along the south side of the building.
         assert_eq!(t.detail.buildings[i].front_edge, 0);
+    }
+
+    #[test]
+    fn motorways_crossing_surface_roads_are_grade_separated() {
+        let mut segs = vec![
+            RoadSegment {
+                id: "m1".into(),
+                name: "國道一號".into(),
+                road_class: RoadClass::Motorway,
+                oneway: true,
+                lanes_forward: 3,
+                lanes_backward: 0,
+                speed_limit_kph: 100.0,
+                has_bus_lane: false,
+                has_scooter_waiting_box: false,
+                width_m: 12.0,
+                centerline: vec![[0.0, 128.0], [256.0, 128.0]],
+            },
+            RoadSegment {
+                id: "s1".into(),
+                name: "忠孝東路".into(),
+                road_class: RoadClass::Arterial,
+                oneway: false,
+                lanes_forward: 2,
+                lanes_backward: 2,
+                speed_limit_kph: 50.0,
+                has_bus_lane: false,
+                has_scooter_waiting_box: true,
+                width_m: 14.0,
+                centerline: vec![[128.0, 0.0], [128.0, 256.0]],
+            },
+        ];
+        let extra = vec![
+            TileRoad {
+                // The baker lifts motorways over the streets they cross (`bridge_motorways`).
+                structure: RoadStructure::Bridge,
+                is_link: false,
+                route: Some("國1".into()),
+                name_en: None,
+                profile: vec![[0.0, 128.0, 10.0], [128.0, 128.0, 16.5], [256.0, 128.0, 10.0]],
+                graded: true,
+            },
+            TileRoad {
+                structure: RoadStructure::Ground,
+                is_link: false,
+                route: None,
+                name_en: None,
+                profile: vec![[128.0, 0.0, 10.0], [128.0, 128.0, 10.0], [128.0, 256.0, 10.0]],
+                graded: false,
+            },
+        ];
+        // Ensure RoadGraph keeps them on separate nodes even at the crossing XY.
+        let mut tile = empty_tile([0, 0], [0.0, 0.0]);
+        tile.roads = std::mem::take(&mut segs);
+        let detail = TileDetail {
+            source: TileSource::City,
+            roads: extra,
+            rails: Vec::new(),
+            junctions: Vec::new(),
+            buildings: Vec::new(),
+            ground: GroundGrid {
+                heights: vec![10.0; GROUND_RES * GROUND_RES],
+                water: vec![NO_WATER; GROUND_RES * GROUND_RES],
+                cover: vec![Cover::Urban; GROUND_RES * GROUND_RES],
+                has_water: false,
+            },
+            items: Vec::new(),
+            signs: Vec::new(),
+            crossings: Vec::new(),
+            waterside: Waterside::default(),
+            place: None,
+        };
+        let wt = WorldTile::assemble(tile, detail, &[]);
+        let graph = crate::road_graph::RoadGraph::from_world_tiles([&wt]);
+        let mw_nodes: std::collections::HashSet<usize> = graph
+            .edges
+            .iter()
+            .filter(|e| e.road_class == RoadClass::Motorway)
+            .flat_map(|e| [e.from, e.to])
+            .collect();
+        let surf_nodes: std::collections::HashSet<usize> = graph
+            .edges
+            .iter()
+            .filter(|e| e.road_class != RoadClass::Motorway)
+            .flat_map(|e| [e.from, e.to])
+            .collect();
+        assert!(mw_nodes.is_disjoint(&surf_nodes));
+    }
+
+    /// A flat chunk whose main road rises 4 m to a tunnel mouth and leaves the tunnel on a bridge.
+    #[test]
+    fn stitch_road_endpoints_removes_vertical_steps() {
+        let mut raw = sample_city_chunk();
+        let road = |f: u8, p: Vec<i32>, z: Vec<i32>| crate::map_chunk::ChunkRoad { c: RoadClass::Secondary, n: None, r: None, l: [1, 1], w: 80, s: 50, f, p, z };
+        let ground = (MapChunk::decode(&raw).height_local(560.0, 640.0) * 10.0) as i32;
+        // The tile border at x = 512 m lies in the middle of the tunnel ramp.
+        raw.roads = vec![
+            road(0, vec![3600, 6400, 1400, 0], vec![]),
+            road(crate::map_chunk::ROAD_TUNNEL, vec![5000, 6400, 240, 0, 360, 0], vec![ground, ground - 20, ground]),
+            road(crate::map_chunk::ROAD_BRIDGE, vec![5600, 6400, 800, 0], vec![ground, ground + 60]),
+        ];
+        let chunk = MapChunk::decode(&raw);
+        let tiles = [41, 42].map(|x| build_world_tile([x, 82], None, Some(&chunk)));
+        let mut ends: Vec<[f32; 3]> = Vec::new();
+        for (t, dx) in tiles.iter().zip([0.0, SIZE]) {
+            for e in &t.detail.roads {
+                ends.extend([e.profile[0], *e.profile.last().unwrap()].map(|p| [p[0] + dx, p[1], p[2]]));
+            }
+        }
+        let mut meet = 0;
+        for (i, a) in ends.iter().enumerate() {
+            for b in &ends[i + 1..] {
+                if (a[0] - b[0]).hypot(a[1] - b[1]) < 0.2 {
+                    meet += 1;
+                    assert!((a[2] - b[2]).abs() < 0.12, "{a:?} {b:?}");
+                }
+            }
+        }
+        assert!(meet >= 3, "{ends:?}");
     }
 }

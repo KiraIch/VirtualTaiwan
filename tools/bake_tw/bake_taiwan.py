@@ -457,9 +457,68 @@ def collect_lines(osm: Osm) -> tuple[list[dict], list[dict]]:
     keep = {p for p, c in use.items() if c > 1}
     for r in roads + rails:
         r["pts"] = simplify(r["pts"], keep, 5.0)
+    roads = bridge_motorways(roads)
+    for r in roads + rails:
         if r["f"] & (BRIDGE | TUNNEL):
             r["pts"] = densify(r["pts"], 240.0)
     return [r for r in roads if len(r["pts"]) > 1], [r for r in rails if len(r["pts"]) > 1]
+
+
+def bridge_motorways(roads: list[dict]) -> list[dict]:
+    """Lift motorways over the streets they cross at grade for want of a bridge tag.
+
+    Only real crossings count: roads that share a vertex are connected, and parallel frontage roads never meet.
+    The bridge reaches far enough on both sides for the ramps of `solve_elevations`.
+    """
+    cell = 500
+    streets: dict[tuple[int, int], set] = defaultdict(set)
+    spans = lambda a, b: ((x, y) for x in range(min(a[0], b[0]) // cell, max(a[0], b[0]) // cell + 1) for y in range(min(a[1], b[1]) // cell, max(a[1], b[1]) // cell + 1))
+    for r in roads:
+        if r["c"] != "motorway" and not r["f"] & (BRIDGE | TUNNEL | LINK):
+            for a, b in zip(r["pts"], r["pts"][1:]):
+                for c in spans(a, b):
+                    streets[c].add((a, b))
+    side = lambda a, b, p: (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+    out, lifted = [], 0
+    for r in roads:
+        pts = r["pts"]
+        if r["c"] != "motorway" or r["f"] & (BRIDGE | TUNNEL | LINK):
+            out.append(r)
+            continue
+        at, hits = [0.0], []
+        for a, b in zip(pts, pts[1:]):
+            for q, t in sorted({s for c in spans(a, b) for s in streets.get(c, ())}):
+                sq, st, sa, sb = side(a, b, q), side(a, b, t), side(q, t, a), side(q, t, b)
+                if {a, b}.isdisjoint((q, t)) and sq * st < 0 and sa * sb < 0:
+                    hits.append(at[-1] + math.dist(a, b) * sa / (sa - sb))
+            at.append(at[-1] + math.dist(a, b))
+        if not hits:
+            out.append(r)
+            continue
+        lifted += len(hits)
+        cuts: list[list[float]] = []
+        for h in sorted(hits):
+            lo, hi = max(h - 2000.0, 0.0), min(h + 2000.0, at[-1])
+            if cuts and lo - cuts[-1][1] < 500.0:
+                cuts[-1][1] = hi
+            else:
+                cuts.append([lo, hi])
+        marks = [0.0] + [m for c in cuts for m in c] + [at[-1]]
+        for k, (lo, hi) in enumerate(zip(marks, marks[1:])):
+            part = [point_at(pts, at, lo)] + [p for p, d in zip(pts, at) if lo < d < hi] + [point_at(pts, at, hi)]
+            part = [p for i, p in enumerate(part) if i == 0 or p != part[i - 1]]
+            if len(part) > 1:
+                out.append({**r, "pts": part, "f": r["f"] | (BRIDGE if k % 2 else 0), "layer": 1.0})
+    log(f"{lifted} motorway crossings at grade bridged")
+    return out
+
+
+def point_at(pts: list[tuple[int, int]], at: list[float], d: float) -> tuple[int, int]:
+    for a, b, da, db in zip(pts, pts[1:], at, at[1:]):
+        if d <= db:
+            t = (d - da) / max(db - da, 1e-6)
+            return (round(a[0] + (b[0] - a[0]) * t), round(a[1] + (b[1] - a[1]) * t))
+    return pts[-1]
 
 
 def solve_elevations(lines: list[dict], terrain: Terrain) -> dict[tuple[int, int], float]:

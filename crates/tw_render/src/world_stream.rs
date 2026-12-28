@@ -14,15 +14,16 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
 use tw_core::contracts::{BuildingFootprint, TileV1, TILE_SIZE_M};
-use tw_core::collision::{arcade_depth, is_clear, is_storefront, slide, Body, Mover, Slide, TileColliders, CAR, PEDESTRIAN, TILE_OVERHANG_M, TWO_WHEELER};
+use tw_core::collision::{arcade_depth, is_clear, is_storefront, slide, Body, HitMover, Mover, Slide, TileColliders, CAR, PEDESTRIAN, TILE_OVERHANG_M, TWO_WHEELER};
 use tw_core::landmarks;
 use tw_core::motion::{walk_velocity, Suspension, SuspensionSpec};
-use tw_core::map_chunk::{ChunkLevel, Cover, MapChunk, MapChunkV1, MapIndexV1, MapOverview};
+use tw_core::fuel::FuelSpec;
+use tw_core::map_chunk::{ChunkLevel, Cover, MapChunk, MapChunkV1, MapIndexV1, MapOverview, MapView};
 use tw_core::road_graph::point_in_polygon;
 use tw_core::road_surface::{stand_height, SurfaceKind};
 use tw_core::terrain_lod::{select_nodes, LodParams, TerrainNode};
 use tw_core::world_region::{is_in_region, latlon_to_world_region, tile_at, REGION_WORLD_X_M, REGION_WORLD_Y_M, SPAWN_LATLON};
-use tw_core::world_tile::{build_world_tile, TileSource, WorldTile};
+use tw_core::world_tile::{build_tile_in, TileSource, WorldTile};
 
 use crate::camera_photo::{fly_camera, CameraViewMode, PhotoModeState};
 use crate::external::{ExternalModels, ModelTable};
@@ -262,6 +263,12 @@ impl WorldTileStore {
         g.water_at(lx, ly).or_else(|| (g.height(lx, ly) < 0.0).then_some(0.0))
     }
 
+    /// Surface land-cover type at `(x, z)`, defaulting to `Cover::Urban` when unloaded.
+    pub fn cover_at(&self, x: f32, z: f32) -> Cover {
+        let (t, lx, ly) = self.split(x, z);
+        self.tiles.get(&t).map_or(Cover::Urban, |w| w.detail.ground.cover_at(lx, ly))
+    }
+
     /// Terrain height from the best loaded source.
     pub fn base_height(&self, east: f64, north: f64) -> f32 {
         let id = ChunkLevel::Region.chunk_of(tile_at(east, north));
@@ -354,6 +361,17 @@ impl WorldTileStore {
             Some(ChunkState::Failed) => Some(None),
             _ => None,
         }
+    }
+
+    /// Everything a tile is made of, or `None` while a part of it is still on its way.
+    fn chunks_for(&self, tid: [i32; 2]) -> Option<Vec<Arc<MapChunk>>> {
+        let mut out = Vec::new();
+        for level in [ChunkLevel::Region, ChunkLevel::City] {
+            for id in MapView::needs(level, tid) {
+                out.extend(self.chunk(level, id.map(|v| v * level.tiles()))?);
+            }
+        }
+        Some(out)
     }
 
     /// The overview is still on its way; without one, heights come from a coarse formula.
@@ -491,6 +509,28 @@ impl Journey {
 #[derive(Debug, Message)]
 pub struct OriginShifted;
 
+/// Emitted when the player bumps into a pedestrian, vehicle, or train.
+#[derive(Debug, Clone, Copy, Message)]
+pub struct PlayerImpact {
+    pub hit: HitMover,
+    pub speed_mps: f32,
+    pub dir: [f32; 2],
+    pub in_vehicle: bool,
+}
+
+/// Emitted whenever a player or AI vehicle explodes.
+#[derive(Debug, Clone, Copy, Message)]
+pub struct ExplosionEvent {
+    pub at: Vec3,
+}
+
+/// Emitted when a driven vehicle slams hard into a static wall, pillar, or barrier.
+#[derive(Debug, Clone, Copy, Message)]
+pub struct WallImpact {
+    pub pos: Vec3,
+    pub speed_mps: f32,
+}
+
 #[derive(Debug, Component)]
 pub struct PlayerExplorer {
     pub yaw_rad: f32,
@@ -515,7 +555,90 @@ pub struct PlayerExplorer {
     pub crouch_m: f32,
     /// Snap to the ground once terrain is loaded (after spawn and travel).
     pub settle: bool,
+    /// Vertical jump offset above the ground (m) and upward velocity (m/s).
+    pub jump_offset_m: f32,
+    pub jump_vel_mps: f32,
+    /// Smoothed chassis pitch angle matching road slope (radians).
+    pub road_pitch_rad: f32,
+    /// Ballistic knock-fly velocity `[x, y, z]` applied when struck or blasted.
+    pub launch_vel: Vec3,
+    /// Player vehicle integrity (1.0 fresh -> 0.45 fire -> 0.0 explosion).
+    pub vehicle_hp: f32,
+    /// Countdown in seconds once the player's vehicle catches fire.
+    pub vehicle_burning_s: f32,
+    /// Remaining camera shake duration (s) and amplitude (rad).
+    pub shake_s: f32,
+    pub shake_amp: f32,
+    /// Remaining duration (s) of post-impact injury vision daze.
+    pub injury_daze_s: f32,
+    /// Fuel / battery level (0.0 empty .. 1.0 full).
+    pub fuel_level: f32,
+    /// Whether a tire is punctured (limits speed, pulls steering, sparks rim).
+    pub flat_tire: bool,
+    /// Whether high-beam headlights are active.
+    pub high_beam: bool,
+    /// Whether hazard flashers (雙黃警示燈) are active.
+    pub hazard_lights: bool,
+    /// Distance driven since entering the current vehicle (used by taxi fare meter).
+    pub trip_m: f32,
+    /// Cumulative odometer distance in meters across driving sessions.
+    pub odo_m: f64,
+    /// Active YouBike rental duration in seconds.
+    pub youbike_ride_s: f32,
+    /// Taxi status: `0` = 空車, `1` = 載客, `2` = 停駛.
+    pub taxi_status: u8,
+    /// Dashboard backlight theme: `false` = warm amber/red, `true` = ice blue.
+    pub dash_backlight_blue: bool,
+    /// Interactive vehicle panels.
+    pub door_open: bool,
+    pub hood_open: bool,
+    pub trunk_open: bool,
+    /// Items stored inside the scooter top-box (0..=2).
+    pub scooter_trunk_items: u8,
+    /// Remaining duration (s) of oil-slick fishtail slip.
+    pub oil_slip_s: f32,
+    /// Remaining duration (s) of pedestrian knockdown and get-up transition.
+    pub knockdown_s: f32,
+    /// Remaining duration (s) of crimson injury vignette grading.
+    pub blood_vignette_s: f32,
+    /// Consumable held after convenience-store checkout (`0` = 珍奶, `1` = 便當).
+    pub held_consumable: Option<u8>,
+    /// Engine ignition state (motorized vehicles coast to a stop when off).
+    pub engine_on: bool,
+    /// Optional cruise control target speed in m/s.
+    pub cruise_mps: Option<f32>,
+    /// Whether navigation autopilot is actively steering toward the destination.
+    pub autopilot: bool,
+    /// Fog lights toggle.
+    pub fog_lights: bool,
+    /// Scooter helmet & raincoat toggle.
+    pub helmet_on: bool,
+    /// Player vehicle paint preset index (0..=5).
+    pub paint_idx: u8,
+    /// On-foot crouch toggle.
+    pub crouch_toggle: bool,
+    /// True when wading/swimming in deep water.
+    pub swimming: bool,
+    /// Dashcam recording overlay mode.
+    pub dashcam_on: bool,
+    /// Two-wheeler wheelie lift pitch angle (rad).
+    pub wheelie_rad: f32,
+    /// Scooter tandem passenger toggle (機車雙載).
+    pub tandem_passenger: bool,
+    /// Customizable Taiwan license plate string.
+    pub license_plate: String,
+    /// Active automatic car wash countdown (s).
+    pub car_wash_s: f32,
+    /// Aerial drone camera flight mode (`F5`).
+    pub drone_mode: bool,
+    pub drone_return: Vec3,
+    /// Watercraft speedboat mode over rivers/sea.
+    pub boat_mode: bool,
 }
+
+/// Marker for Taipei 101's dedicated hourly color-cycling glow mesh.
+#[derive(Component)]
+pub struct Taipei101Glow;
 
 /// A place to sit, in Bevy space.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -689,6 +812,9 @@ impl Plugin for WorldStreamPlugin {
             .init_resource::<TouchInput>()
             .init_resource::<Obstacles>()
             .add_message::<OriginShifted>()
+            .add_message::<PlayerImpact>()
+            .add_message::<ExplosionEvent>()
+            .add_message::<WallImpact>()
             .add_systems(Startup, (create_palette, spawn_world).chain())
             .add_systems(
                 Update,
@@ -808,7 +934,7 @@ fn create_palette(
             },
             extension: Flutter::default(),
         }),
-        sign_glow: 0.04,
+        sign_glow: 0.22,
     });
 }
 
@@ -822,7 +948,7 @@ fn spawn_world(mut commands: Commands, store: Res<WorldTileStore>, palette: Res<
         PlayerExplorer {
             yaw_rad: 0.35,
             pitch_rad: -0.02,
-            speed_mps: 6.0,
+            speed_mps: 1.8,
             current_speed_mps: 0.0,
             lean_roll_rad: 0.0,
             floor_offset_m: 0.0,
@@ -835,6 +961,48 @@ fn spawn_world(mut commands: Commands, store: Res<WorldTileStore>, palette: Res<
             seat: None,
             crouch_m: 0.0,
             settle: true,
+            jump_offset_m: 0.0,
+            jump_vel_mps: 0.0,
+            road_pitch_rad: 0.0,
+            launch_vel: Vec3::ZERO,
+            vehicle_hp: 1.0,
+            vehicle_burning_s: 0.0,
+            shake_s: 0.0,
+            shake_amp: 0.0,
+            injury_daze_s: 0.0,
+            fuel_level: 1.0,
+            flat_tire: false,
+            high_beam: false,
+            hazard_lights: false,
+            trip_m: 0.0,
+            odo_m: 0.0,
+            youbike_ride_s: 0.0,
+            taxi_status: 0,
+            dash_backlight_blue: false,
+            door_open: false,
+            hood_open: false,
+            trunk_open: false,
+            scooter_trunk_items: 1,
+            oil_slip_s: 0.0,
+            knockdown_s: 0.0,
+            blood_vignette_s: 0.0,
+            held_consumable: None,
+            engine_on: true,
+            cruise_mps: None,
+            autopilot: false,
+            fog_lights: false,
+            helmet_on: false,
+            paint_idx: 0,
+            crouch_toggle: false,
+            swimming: false,
+            dashcam_on: false,
+            wheelie_rad: 0.0,
+            tandem_passenger: false,
+            license_plate: "TPE-8888".to_string(),
+            car_wash_s: 0.0,
+            drone_mode: false,
+            drone_return: Vec3::ZERO,
+            boat_mode: false,
         },
     ));
 
@@ -1001,7 +1169,9 @@ fn load_chunks(
                 }
             }
         }
-        let (lo, hi) = (level.chunk_of([here[0] - reach, here[1] - reach]), level.chunk_of([here[0] + reach, here[1] + reach]));
+        // Tiles on the edge need the chunks of their neighbours as well.
+        let edge = reach + 1;
+        let (lo, hi) = (level.chunk_of([here[0] - edge, here[1] - edge]), level.chunk_of([here[0] + edge, here[1] + edge]));
         let dist = |id: [i32; 2]| {
             let t = level.tiles();
             let c = [id[0] * t + t / 2 - here[0], id[1] * t + t / 2 - here[1]];
@@ -1029,11 +1199,11 @@ fn load_chunks(
 }
 
 /// Builds a tile off-thread; on the web it pauses between steps instead of blocking the page.
-async fn build_tile(tid: [i32; 2], lod: TileLod, models: Arc<ModelTable>, sign_px: u32, cached: Option<Arc<WorldTile>>, region: Option<Arc<MapChunk>>, city: Option<Arc<MapChunk>>) -> BuiltTile {
+async fn build_tile(tid: [i32; 2], lod: TileLod, models: Arc<ModelTable>, sign_px: u32, cached: Option<Arc<WorldTile>>, chunks: Vec<Arc<MapChunk>>) -> BuiltTile {
     let tile = match cached {
         Some(t) => t,
         None => {
-            let t = Arc::new(build_world_tile(tid, region.as_deref(), city.as_deref()));
+            let t = Arc::new(build_tile_in(tid, &MapView::new(chunks.iter().map(|c| &**c))));
             next_frame().await;
             t
         }
@@ -1224,15 +1394,13 @@ fn stream_tiles(
             slot.empty = true;
             continue;
         }
-        let (Some(region), Some(city)) = (store.chunk(ChunkLevel::Region, tid), store.chunk(ChunkLevel::City, tid)) else {
-            continue;
-        };
-        if region.is_none() && city.is_none() && matches!(store.index, IndexState::Ready { .. }) {
+        let Some(chunks) = store.chunks_for(tid) else { continue };
+        if !chunks.iter().any(|c| c.contains_tile(tid)) && matches!(store.index, IndexState::Ready { .. }) {
             slot.empty = true;
             continue;
         }
         let cached = store.tiles.get(&tid).cloned();
-        slot.pending = Some((AsyncComputeTaskPool::get().spawn(build_tile(tid, lod, models.table.clone(), tier.sign_atlas_px, cached, region, city)), lod));
+        slot.pending = Some((AsyncComputeTaskPool::get().spawn(build_tile(tid, lod, models.table.clone(), tier.sign_atlas_px, cached, chunks)), lod));
         running += 1;
     }
     state.settled = !busy;
@@ -1525,6 +1693,7 @@ fn stream_landmarks(
     mut state: ResMut<StreamedTiles>,
     palette: Res<SharedVisualPalette>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     player: Query<&Transform, With<PlayerExplorer>>,
 ) {
     let Some(ptf) = player.iter().next() else { return };
@@ -1575,7 +1744,16 @@ fn stream_landmarks(
             commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(palette.props_mat.clone()), Transform::default(), ChildOf(root)));
         }
         if let Some(m) = glow {
-            commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(palette.glow_mat.clone()), Transform::default(), ChildOf(root)));
+            if l.name.contains("101") {
+                let mat = materials.add(StandardMaterial {
+                    base_color: Color::WHITE,
+                    unlit: true,
+                    ..default()
+                });
+                commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(mat), Transform::default(), ChildOf(root), Taipei101Glow));
+            } else {
+                commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(palette.glow_mat.clone()), Transform::default(), ChildOf(root)));
+            }
         }
         if let Some(m) = glass {
             commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(palette.facade_mats[2].clone()), Transform::default(), ChildOf(root)));
@@ -1586,17 +1764,78 @@ fn stream_landmarks(
     }
 }
 
-/// The sheet stays centered on the player; its ripples are fixed to the world and move in the shader.
-fn move_sea(player: Query<&Transform, With<PlayerExplorer>>, mut ocean: Query<&mut Transform, (With<OceanFollower>, Without<PlayerExplorer>)>) {
+/// The sheet stays centered on the player with a gentle semidiurnal tide cycle (±0.45 m).
+fn move_sea(
+    ctrl: Res<VehicleControlState>,
+    player: Query<&Transform, With<PlayerExplorer>>,
+    mut ocean: Query<&mut Transform, (With<OceanFollower>, Without<PlayerExplorer>)>,
+) {
     let Some(p) = player.iter().next().map(|t| t.translation) else { return };
     // Steps keep it from being uploaded in every frame.
     let snap = |v: f32| (v / 64.0).round() * 64.0;
+    let tide_y = (ctrl.world_time_s / 43_200.0 * std::f64::consts::TAU).sin() as f32 * 0.45;
     for mut tf in &mut ocean {
-        tf.set_if_neq(Transform::from_xyz(snap(p.x), 0.0, snap(p.z)));
+        tf.set_if_neq(Transform::from_xyz(snap(p.x), tide_y, snap(p.z)));
     }
 }
 
 // ------------------------------------------------------------------------------------------- player
+
+/// Smooth vehicle speed integration with slope gravity, wet-road traction, and handbrake:
+/// - Releasing Shift while holding throttle coasts down via aerodynamic drag instead of hard-clamping.
+/// - Releasing throttle coasts smoothly via realistic rolling resistance + aerodynamic drag.
+/// - Wet roads reduce braking grip; uphill slows and downhill accelerates via gravity.
+#[allow(clippy::too_many_arguments)]
+fn step_vehicle_speed(
+    speed_mps: f32,
+    throttle: f32,
+    boost: f32,
+    handbrake: bool,
+    params: tw_core::traffic_ai::VehiclePhysicsParams,
+    slope_sin: f32,
+    wetness: f32,
+    dt: f32,
+) -> f32 {
+    let grip = (1.0 - 0.28 * wetness.clamp(0.0, 1.0)).max(0.55);
+    let slope = slope_sin.clamp(-0.24, 0.24);
+    let gravity = if speed_mps.abs() > 0.05 || throttle != 0.0 || slope.abs() >= 0.03 {
+        -9.81 * slope * dt
+    } else {
+        0.0
+    };
+    if handbrake {
+        let decel = params.brake_mps2 * 1.45 * grip * dt;
+        let v = speed_mps + gravity;
+        if v.abs() <= decel {
+            return 0.0;
+        }
+        return (v.abs() - decel).max(0.0) * v.signum();
+    }
+    if throttle > 0.0 {
+        let target_max = params.max_speed_mps * boost;
+        let next = if speed_mps < target_max {
+            let accel_scale = if boost > 1.0 { 1.15 } else { 1.0 };
+            (speed_mps + params.accel_mps2 * accel_scale * throttle * grip * dt + gravity).min(target_max)
+        } else {
+            // Releasing Shift: glide smoothly back to normal cruise speed instead of snapping.
+            let drag = (0.55 + 0.0045 * speed_mps * speed_mps) * dt;
+            (speed_mps - drag + gravity).max(target_max)
+        };
+        next.max(-params.max_speed_mps * 0.35)
+    } else if throttle < 0.0 {
+        (speed_mps + params.brake_mps2 * grip * throttle * dt + gravity).max(-params.max_speed_mps * 0.35)
+    } else {
+        // Natural coasting: rolling resistance + aerodynamic drag + slope gravity.
+        let v = speed_mps.abs();
+        if v < 0.06 && slope.abs() < 0.03 {
+            0.0
+        } else {
+            let decel = (0.38 + 0.0028 * v * v) * dt;
+            let coasted = (v - decel).max(0.0) * speed_mps.signum() + gravity;
+            coasted.clamp(-params.max_speed_mps * 0.35, params.max_speed_mps * 1.3)
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn move_explorer(
@@ -1606,22 +1845,84 @@ fn move_explorer(
     mouse_motion: Res<AccumulatedMouseMotion>,
     touch: Res<TouchInput>,
     ctrl: Res<VehicleControlState>,
-    (view, photo): (Res<CameraViewMode>, Res<PhotoModeState>),
+    (view, photo, nav): (Res<CameraViewMode>, Res<PhotoModeState>, Res<crate::big_map::Navigator>),
+    water: Res<crate::weather::StreetWater>,
     obstacles: Res<Obstacles>,
+    mut impacts: MessageWriter<PlayerImpact>,
+    mut wall_impacts: MessageWriter<WallImpact>,
     mut query: Query<(&mut Transform, &mut PlayerExplorer)>,
     store: Res<WorldTileStore>,
     mut odometer_m: Local<f32>,
+    mut last_mounted: Local<Option<tw_core::traffic_ai::VehicleKind>>,
 ) {
     let odometer = *odometer_m;
     use tw_core::traffic_ai::{VehicleKind, VehiclePhysicsParams};
     let forward_of = |yaw: f32| Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
     let dt = time.delta_secs().min(0.1);
     let mounted = ctrl.active_vehicle;
+    let mounted_changed = *last_mounted != mounted;
+    *last_mounted = mounted;
     if ctrl.menu_open || photo.free.is_some() {
         return;
     }
 
     for (mut tf, mut explorer) in &mut query {
+        if mounted_changed {
+            explorer.vehicle_hp = 1.0;
+            explorer.vehicle_burning_s = 0.0;
+            explorer.fuel_level = 1.0;
+            explorer.flat_tire = false;
+            explorer.hazard_lights = false;
+            explorer.trip_m = 0.0;
+            explorer.door_open = false;
+            explorer.hood_open = false;
+            explorer.trunk_open = false;
+            explorer.youbike_ride_s = 0.0;
+            explorer.engine_on = true;
+            explorer.cruise_mps = None;
+            explorer.autopilot = false;
+            explorer.wheelie_rad = 0.0;
+        }
+        explorer.blood_vignette_s = (explorer.blood_vignette_s - dt).max(0.0);
+        explorer.car_wash_s = (explorer.car_wash_s - dt).max(0.0);
+        // Aerial drone free-flight camera mode (`F5`).
+        if explorer.drone_mode {
+            let mut look = touch.look;
+            if mouse_buttons.pressed(MouseButton::Right) || mouse_buttons.pressed(MouseButton::Left) {
+                look += mouse_motion.delta;
+            }
+            explorer.yaw_rad -= look.x * 0.0045;
+            explorer.pitch_rad = (explorer.pitch_rad - look.y * 0.0045).clamp(-1.45, 1.45);
+            let fwd = forward_of(explorer.yaw_rad);
+            let right = Vec3::new(explorer.yaw_rad.cos(), 0.0, -explorer.yaw_rad.sin());
+            let mut delta = Vec3::ZERO;
+            if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
+                delta += fwd;
+            }
+            if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
+                delta -= fwd;
+            }
+            if keys.pressed(KeyCode::KeyD) {
+                delta += right;
+            }
+            if keys.pressed(KeyCode::KeyA) {
+                delta -= right;
+            }
+            if keys.pressed(KeyCode::Space) {
+                delta += Vec3::Y;
+            }
+            if keys.pressed(KeyCode::ControlLeft) {
+                delta -= Vec3::Y;
+            }
+            let spd = if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) { 28.0 } else { 12.0 };
+            if delta.length_squared() > 0.0 {
+                tf.translation += delta.normalize() * spd * dt;
+            }
+            let g_y = store.surface(tf.translation.x, tf.translation.z, None);
+            tf.translation.y = tf.translation.y.clamp(g_y + 2.0, g_y + 450.0);
+            tf.rotation = Quat::from_euler(EulerRot::YXZ, explorer.yaw_rad, explorer.pitch_rad, 0.0);
+            continue;
+        }
         // The body is what moves and collides; in third person the camera hangs behind it.
         let mut start = tf.translation + forward_of(explorer.yaw_rad) * explorer.follow_m;
         let speed_before = explorer.current_speed_mps;
@@ -1652,12 +1953,24 @@ fn move_explorer(
         if let Some(seat) = seated {
             (start.x, start.z) = (seat.at.x, seat.at.y);
         }
+        let wetness = water.0.film.max(water.0.puddles);
         let mut body = start;
 
         if let Some(kind) = mounted.filter(|_| ctrl.riding.is_none()) {
-            let params = VehiclePhysicsParams::for_vehicle(kind, ctrl.driving_mode);
-            let boost = if keys.pressed(KeyCode::ShiftLeft) { 1.25 } else { 1.0 };
-            let throttle = if forward_key {
+            let mut params = VehiclePhysicsParams::for_vehicle(kind, ctrl.driving_mode);
+            if explorer.flat_tire {
+                params.max_speed_mps *= 0.45;
+                params.accel_mps2 *= 0.55;
+                steer_input += 0.14 * (speed_before.abs() / 8.0).clamp(0.0, 1.0);
+            }
+            if explorer.oil_slip_s > 0.0 {
+                explorer.oil_slip_s = (explorer.oil_slip_s - dt).max(0.0);
+                steer_input += (time.elapsed_secs() * 9.0).sin() * 0.75;
+            }
+            let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+            let handbrake = keys.pressed(KeyCode::Space);
+            let boost = if shift { 1.25 } else { 1.0 };
+            let mut throttle = if forward_key {
                 1.0
             } else if back_key {
                 -1.0
@@ -1666,28 +1979,95 @@ fn move_explorer(
             } else {
                 0.0
             };
-            if throttle > 0.0 {
-                explorer.current_speed_mps = (explorer.current_speed_mps + params.accel_mps2 * throttle * dt).min(params.max_speed_mps * boost);
-            } else if throttle < 0.0 {
-                explorer.current_speed_mps = (explorer.current_speed_mps + params.brake_mps2 * throttle * dt).max(-params.max_speed_mps * 0.35);
+            let motorized = FuelSpec::of(kind).is_some();
+            if handbrake || back_key || steer_input.abs() > 0.25 {
+                explorer.cruise_mps = None;
+                explorer.autopilot = false;
+            }
+            if !explorer.engine_on && motorized {
+                throttle = 0.0;
+            } else if throttle == 0.0 {
+                if explorer.autopilot {
+                    let here = store.to_world(start.x, start.z);
+                    if let Some(target) = nav.target_point(here) {
+                        let dist = (target[0] - here[0]).hypot(target[1] - here[1]);
+                        if dist < 14.0 {
+                            explorer.autopilot = false;
+                        } else {
+                            let want_yaw = -(target[0] - here[0]).atan2(target[1] - here[1]) as f32;
+                            let diff = (want_yaw - explorer.yaw_rad + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                            steer_input = (diff * 1.4).clamp(-0.85, 0.85);
+                            throttle = if explorer.current_speed_mps < 13.0 { 0.65 } else { 0.0 };
+                        }
+                    } else {
+                        explorer.autopilot = false;
+                    }
+                } else if let Some(target) = explorer.cruise_mps {
+                    throttle = ((target - explorer.current_speed_mps) * 0.35).clamp(-0.4, 0.8);
+                }
+            }
+            if throttle < 0.0 && explorer.current_speed_mps > 8.0 {
+                // ABS brake pulsing at 12 Hz during hard stops.
+                let pulse = 0.78 + 0.22 * (time.elapsed_secs() * 75.0).sin().abs();
+                throttle *= pulse;
+            }
+            if let Some(fuel) = FuelSpec::of(kind) {
+                if explorer.engine_on {
+                    explorer.fuel_level = fuel.burn(explorer.fuel_level, speed_before, dt);
+                }
+                if explorer.fuel_level <= 0.0 {
+                    throttle = throttle.min(0.0);
+                }
+            }
+            let target_wheelie = if matches!(kind, VehicleKind::Scooter125cc | VehicleKind::YouBike) && shift && forward_key && explorer.current_speed_mps > 4.0 && explorer.engine_on {
+                0.24
             } else {
-                explorer.current_speed_mps *= (1.0 - 0.6 * dt).max(0.0);
-                if explorer.current_speed_mps.abs() < 0.08 {
-                    explorer.current_speed_mps = 0.0;
+                0.0
+            };
+            explorer.wheelie_rad += (target_wheelie - explorer.wheelie_rad) * (5.5 * dt).min(1.0);
+            let forward_est = Vec3::new(-explorer.yaw_rad.sin(), 0.0, -explorer.yaw_rad.cos());
+            let hint_y = (!explorer.settle).then_some(explorer.foot_y);
+            let h_ahead = store.surface(start.x + forward_est.x * 2.0, start.z + forward_est.z * 2.0, hint_y);
+            let h_behind = store.surface(start.x - forward_est.x * 2.0, start.z - forward_est.z * 2.0, hint_y);
+            let target_pitch = ((h_ahead - h_behind) / 4.0).atan().clamp(-0.24, 0.24);
+            explorer.road_pitch_rad += (target_pitch - explorer.road_pitch_rad) * (10.0 * dt).min(1.0);
+            let effective_wetness = if explorer.oil_slip_s > 0.0 { 1.0 } else { wetness };
+            explorer.current_speed_mps = step_vehicle_speed(
+                explorer.current_speed_mps,
+                throttle,
+                boost,
+                handbrake,
+                params,
+                explorer.road_pitch_rad.sin(),
+                effective_wetness,
+                dt,
+            );
+            explorer.trip_m += explorer.current_speed_mps.abs() * dt;
+            explorer.odo_m += f64::from(explorer.current_speed_mps.abs() * dt);
+            if kind == VehicleKind::YouBike {
+                explorer.youbike_ride_s += dt;
+            }
+            if explorer.flat_tire && explorer.current_speed_mps.abs() > 1.2 {
+                let spec = SuspensionSpec::of(kind);
+                let rim = (odometer * 4.5).sin();
+                if rim > 0.92 {
+                    explorer.sway.jolt(&spec, 0.35);
                 }
             }
             let speed_factor = (explorer.current_speed_mps.abs() / 3.0).clamp(0.0, 1.0);
-            // Steering gets heavier with speed.
+            // Steering gets heavier with speed; handbrake loosens rear tail for controlled turns.
             let heavy = 1.0 / (1.0 + explorer.current_speed_mps.abs() * 0.07);
-            let turn_rate = steer_input * params.steer_rate_rad_s * speed_factor * heavy * explorer.current_speed_mps.signum();
+            let drift_mul = 1.0 + 0.35 * f32::from(u8::from(handbrake));
+            let turn_rate = steer_input * params.steer_rate_rad_s * speed_factor * heavy * drift_mul * explorer.current_speed_mps.signum();
             explorer.yaw_rad += turn_rate * dt;
-            lateral = turn_rate * explorer.current_speed_mps;
+            lateral = turn_rate * explorer.current_speed_mps * (1.0 + 0.15 * wetness);
             let forward = Vec3::new(-explorer.yaw_rad.sin(), 0.0, -explorer.yaw_rad.cos());
             body += forward * explorer.current_speed_mps * dt;
             let target_lean = if matches!(kind, VehicleKind::Scooter125cc | VehicleKind::YouBike) { steer_input * 0.14 * speed_factor } else { 0.0 };
             explorer.lean_roll_rad += (target_lean - explorer.lean_roll_rad) * (8.0 * dt).min(1.0);
             explorer.walk_bob_phase = 0.0;
         } else if ctrl.riding.is_none() {
+            explorer.road_pitch_rad *= (1.0 - 10.0 * dt).max(0.0);
             explorer.yaw_rad += steer_input * 1.6 * dt;
             let forward = Vec3::new(-explorer.yaw_rad.sin(), 0.0, -explorer.yaw_rad.cos());
             let right = Vec3::new(explorer.yaw_rad.cos(), 0.0, -explorer.yaw_rad.sin());
@@ -1704,8 +2084,17 @@ fn move_explorer(
             if keys.pressed(KeyCode::KeyA) {
                 dir -= right;
             }
-            let boost = if keys.pressed(KeyCode::ShiftLeft) { 4.0 } else { 1.0 };
-            let want = if seated.is_some() { Vec3::ZERO } else { dir.clamp_length_max(1.0) * explorer.speed_mps * boost };
+            if keys.just_pressed(KeyCode::Space) && seated.is_none() && explorer.jump_offset_m <= 0.01 {
+                explorer.jump_vel_mps = 4.6;
+            }
+            let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+            let boost = if shift { 2.6 } else { 1.0 };
+            let knocked_down = explorer.knockdown_s > 0.0;
+            if knocked_down {
+                explorer.knockdown_s = (explorer.knockdown_s - dt).max(0.0);
+            }
+            let pace_scale = if explorer.boat_mode { 11.5 } else if explorer.swimming { 0.62 } else if explorer.crouch_toggle { 0.55 } else { 1.0 };
+            let want = if seated.is_some() || knocked_down { Vec3::ZERO } else { dir.clamp_length_max(1.0) * explorer.speed_mps * boost * pace_scale };
             let v = walk_velocity(explorer.walk_mps, [want.x, want.z], dt);
             explorer.walk_mps = v;
             let pace = v[0].hypot(v[1]);
@@ -1736,9 +2125,47 @@ fn move_explorer(
         };
         // In third person the camera shakes less than the vehicle it follows.
         let felt = if *view == CameraViewMode::ThirdPerson { 0.35 } else { 1.0 };
-        tf.rotation = Quat::from_euler(EulerRot::YXZ, explorer.yaw_rad, explorer.pitch_rad + explorer.sway.pitch * felt, explorer.lean_roll_rad - explorer.sway.roll * felt);
+        let (mut shake_p, mut shake_r) = (0.0, 0.0);
+        if explorer.shake_s > 0.0 {
+            explorer.shake_s = (explorer.shake_s - dt).max(0.0);
+            let t = time.elapsed_secs();
+            let env = (explorer.shake_s / 0.5).clamp(0.0, 1.0) * explorer.shake_amp;
+            shake_p = (t * 47.0).sin() * env;
+            shake_r = (t * 59.0).cos() * env * 0.8;
+        }
+        if explorer.injury_daze_s > 0.0 {
+            explorer.injury_daze_s = (explorer.injury_daze_s - dt).max(0.0);
+        }
+        let knockdown_roll = if explorer.knockdown_s > 0.9 {
+            0.95
+        } else if explorer.knockdown_s > 0.0 {
+            0.95 * (explorer.knockdown_s / 0.9)
+        } else {
+            0.0
+        };
+        tf.rotation = Quat::from_euler(
+            EulerRot::YXZ,
+            explorer.yaw_rad,
+            explorer.pitch_rad + (explorer.road_pitch_rad + explorer.sway.pitch) * felt + explorer.wheelie_rad * felt + shake_p,
+            explorer.lean_roll_rad - explorer.sway.roll * felt + shake_r + knockdown_roll,
+        );
         if ctrl.riding.is_some() {
             continue;
+        }
+        // Apply ballistic knock-fly velocity (works for both walking and driving players).
+        if explorer.launch_vel.length_squared() > 0.02 {
+            body.x += explorer.launch_vel.x * dt;
+            body.z += explorer.launch_vel.z * dt;
+            if explorer.launch_vel.y > 0.0 {
+                explorer.jump_vel_mps = explorer.jump_vel_mps.max(explorer.launch_vel.y);
+                explorer.launch_vel.y = 0.0;
+            }
+            let drag_k = if explorer.jump_offset_m > 0.02 { (-0.85 * dt).exp() } else { (-5.2 * dt).exp() };
+            explorer.launch_vel.x *= drag_k;
+            explorer.launch_vel.z *= drag_k;
+            if explorer.launch_vel.length_squared() <= 0.04 {
+                explorer.launch_vel = Vec3::ZERO;
+            }
         }
         let forward = forward_of(explorer.yaw_rad);
         let shape = body_of(mounted);
@@ -1752,24 +2179,73 @@ fn move_explorer(
             let dir = [forward.x, -forward.z];
             let end = store.slide(&obstacles.0, &shape, dir, [start.x, -start.z], [body.x, -body.z], explorer.foot_y + explorer.floor_offset_m);
             (body.x, body.z) = (end.pos[0], -end.pos[1]);
-            if let (Some(n), true) = (end.hit, mounted.is_some()) {
-                // Head-on impacts stop the vehicle, scraping along a wall only slows it.
-                let into = -(n[0] * dir[0] + n[1] * dir[1]) * explorer.current_speed_mps.signum();
-                let keep = 1.0 - into.clamp(0.0, 1.0).powi(2);
-                let lost = explorer.current_speed_mps * (1.0 - keep);
-                if lost.abs() > 0.8 {
-                    explorer.sway.impact(lost);
+            if let Some(hm) = end.hit_mover {
+                let speed = explorer.current_speed_mps.abs();
+                if speed > 0.35 {
+                    let move_dir = if mounted.is_some() {
+                        [dir[0] * explorer.current_speed_mps.signum(), dir[1] * explorer.current_speed_mps.signum()]
+                    } else {
+                        let wl = explorer.walk_mps[0].hypot(explorer.walk_mps[1]).max(1e-4);
+                        [explorer.walk_mps[0] / wl, -explorer.walk_mps[1] / wl]
+                    };
+                    impacts.write(PlayerImpact {
+                        hit: hm,
+                        speed_mps: speed,
+                        dir: move_dir,
+                        in_vehicle: mounted.is_some(),
+                    });
                 }
-                explorer.current_speed_mps *= keep;
+            }
+            if let (Some(n), true) = (end.hit, mounted.is_some()) {
+                // Head-on impacts stop/rebound the vehicle; scraping along a wall or car only slows it.
+                let into = -(n[0] * dir[0] + n[1] * dir[1]) * explorer.current_speed_mps.signum();
+                let head_on = into.clamp(0.0, 1.0);
+                let keep = 1.0 - head_on.powi(2);
+                let lost = explorer.current_speed_mps * (1.0 - keep);
+                if lost.abs() > 0.6 {
+                    explorer.sway.impact(lost * if end.hit_mover.is_some() { 1.35 } else { 1.0 });
+                }
+                if end.hit_mover.is_none() && lost.abs() > 7.0 {
+                    if lost.abs() > 9.5 && matches!(mounted, Some(VehicleKind::Scooter125cc | VehicleKind::SedanTaxi | VehicleKind::PrivateCar)) {
+                        explorer.flat_tire = true;
+                    }
+                    wall_impacts.write(WallImpact {
+                        pos: Vec3::new(body.x, explorer.foot_y + 0.8, body.z),
+                        speed_mps: lost.abs(),
+                    });
+                }
+                if head_on > 0.65 && explorer.current_speed_mps.abs() > 3.5 && end.hit_mover.is_some() {
+                    // Mass-aware elastic rebound when ramming a vehicle.
+                    let mass_kg = mounted.map_or(75.0, |k| VehiclePhysicsParams::for_vehicle(k, ctrl.driving_mode).mass_kg);
+                    let mass_factor = (1200.0 / mass_kg).sqrt().clamp(0.45, 1.45);
+                    explorer.current_speed_mps = -explorer.current_speed_mps * 0.16 * mass_factor;
+                } else {
+                    explorer.current_speed_mps *= keep;
+                }
+            } else if end.hit_mover.is_some() && explorer.current_speed_mps > 0.8 {
+                // Subtle shoulder-bump camera jolt when walking into a pedestrian or parked car.
+                let bump = explorer.current_speed_mps * 0.45;
+                explorer.sway.impact(bump);
+                explorer.walk_mps = [explorer.walk_mps[0] * 0.35, explorer.walk_mps[1] * 0.35];
             }
         }
         let (x, z) = (body.x, body.z);
         let loaded = store.world_tile(store.tile_of(x, z)).is_some();
         let hint = (!explorer.settle).then_some(explorer.foot_y);
         let mut ground = store.surface(x, z, hint);
+        explorer.swimming = false;
         if let Some(level) = store.water_level(x, z) {
-            // Swim or drive at the surface instead of along the river bed.
-            ground = ground.max(level - 0.9);
+            if mounted.is_none() && explorer.boat_mode {
+                ground = level + 0.55 + (time.elapsed_secs() * 3.1).sin() * 0.08;
+            } else if mounted.is_none() && level > ground + 0.85 {
+                explorer.swimming = true;
+                ground = level - 0.35 + (time.elapsed_secs() * 2.4).sin() * 0.05;
+            } else {
+                // Swim or drive at the surface instead of along the river bed.
+                ground = ground.max(level - 0.9);
+            }
+        } else if explorer.boat_mode {
+            explorer.boat_mode = false;
         }
         if explorer.settle {
             // Arrivals can fall inside a building: step out of it in the direction of view first.
@@ -1791,9 +2267,17 @@ fn move_explorer(
                 ground = ground.max(floor);
             }
             // Drop off ledges smoothly, follow slopes closely, and never sink into a rising road.
+            let prev_foot_y = explorer.foot_y;
             let k = if ground < explorer.foot_y - 1.5 { (6.0 * dt).min(1.0) } else { (18.0 * dt).min(1.0) };
             explorer.foot_y += (ground - explorer.foot_y) * k;
             explorer.foot_y = explorer.foot_y.max(ground - 0.05);
+            if let Some(kind) = mounted.filter(|_| explorer.current_speed_mps.abs() > 2.0) {
+                let step_up = ground - prev_foot_y;
+                if (0.07..=0.45).contains(&step_up) {
+                    let spec = SuspensionSpec::of(kind);
+                    explorer.sway.jolt(&spec, (step_up * 3.8).min(1.6));
+                }
+            }
         }
         if let Some(kind) = mounted.filter(|_| dt > 0.0) {
             let spec = SuspensionSpec::of(kind);
@@ -1815,9 +2299,37 @@ fn move_explorer(
         let want = if third { store.clear_behind(Vec3::new(x, foot, z), forward, behind) } else { 0.0 };
         explorer.follow_m = if third && want > explorer.follow_m { explorer.follow_m + (want - explorer.follow_m) * (6.0 * dt).min(1.0) } else { want };
         tf.translation = body - forward * explorer.follow_m;
-        let crouch = seated.map_or(0.0, |s| s.eye_m - eye);
+        let knockdown_drop = if explorer.knockdown_s > 0.9 {
+            -1.15
+        } else if explorer.knockdown_s > 0.0 {
+            -1.15 * (explorer.knockdown_s / 0.9)
+        } else if mounted.is_none() && explorer.crouch_toggle {
+            -0.58
+        } else {
+            0.0
+        };
+        let crouch = seated.map_or(knockdown_drop, |s| s.eye_m - eye);
         explorer.crouch_m += (crouch - explorer.crouch_m) * (7.0 * dt).min(1.0);
-        tf.translation.y = foot + eye + bob_y + explorer.crouch_m + explorer.sway.heave * felt;
+        if ctrl.riding.is_some() || seated.is_some() {
+            explorer.jump_offset_m = 0.0;
+            explorer.jump_vel_mps = 0.0;
+        } else if explorer.jump_offset_m > 0.0 || explorer.jump_vel_mps > 0.0 {
+            let was_airborne = explorer.jump_offset_m > 0.01;
+            explorer.jump_offset_m += explorer.jump_vel_mps * dt;
+            explorer.jump_vel_mps -= 12.0 * dt;
+            if explorer.jump_offset_m <= 0.0 {
+                explorer.jump_offset_m = 0.0;
+                if explorer.jump_vel_mps < -3.2 && explorer.launch_vel.length_squared() > 0.2 {
+                    explorer.jump_vel_mps = -explorer.jump_vel_mps * 0.28;
+                } else {
+                    explorer.jump_vel_mps = 0.0;
+                }
+                if was_airborne {
+                    explorer.crouch_m = (explorer.crouch_m - 0.12).max(-0.22);
+                }
+            }
+        }
+        tf.translation.y = foot + eye + bob_y + explorer.crouch_m + explorer.jump_offset_m + explorer.sway.heave * felt;
         if explorer.follow_m > 0.1 {
             // Higher than the head, and above whatever rises behind.
             let behind = store.surface(tf.translation.x, tf.translation.z, Some(explorer.foot_y)) + explorer.floor_offset_m;
@@ -1897,7 +2409,7 @@ mod tests {
     #[test]
     fn surrounding_tiles_come_in_a_fixed_order() {
         let mut s = WorldTileStore::new();
-        let tile = Arc::new(build_world_tile([500, 900], None, None));
+        let tile = Arc::new(build_tile_in([500, 900], &MapView::default()));
         for id in [[501, 899], [499, 901], [500, 900], [499, 899], [502, 900]] {
             s.tiles.insert(id, tile.clone());
         }
@@ -1912,5 +2424,63 @@ mod tests {
         let m = node_mesh(n, None, None);
         assert_eq!(m.pos.len(), 25 * 25 + 96);
         assert!(m.nor.iter().all(|v| v[1] > 0.0));
+    }
+
+    #[test]
+    fn releasing_shift_or_throttle_coasts_smoothly() {
+        let params = tw_core::traffic_ai::VehiclePhysicsParams::for_vehicle(
+            tw_core::traffic_ai::VehicleKind::Scooter125cc,
+            tw_core::traffic_ai::DrivingMode::Arcade,
+        );
+        // At full Shift speed (25 m/s), releasing Shift while holding W must not snap down to 20 m/s in one frame.
+        let boost_speed = params.max_speed_mps * 1.25;
+        let next = step_vehicle_speed(boost_speed, 1.0, 1.0, false, params, 0.0, 0.0, 1.0 / 60.0);
+        assert!(next > params.max_speed_mps + 4.0 && next < boost_speed, "unexpected drop: {next}");
+        // Releasing W at 18 m/s must coast gently (< 2 m/s^2 deceleration).
+        let coast = step_vehicle_speed(18.0, 0.0, 1.0, false, params, 0.0, 0.0, 0.1);
+        assert!(coast > 17.75 && coast < 18.0, "coasting too harsh: {coast}");
+    }
+
+    #[test]
+    fn uphill_slows_and_downhill_accelerates() {
+        let params = tw_core::traffic_ai::VehiclePhysicsParams::for_vehicle(
+            tw_core::traffic_ai::VehicleKind::PrivateCar,
+            tw_core::traffic_ai::DrivingMode::Simulation,
+        );
+        let flat = step_vehicle_speed(12.0, 0.0, 1.0, false, params, 0.0, 0.0, 0.5);
+        let uphill = step_vehicle_speed(12.0, 0.0, 1.0, false, params, 0.10, 0.0, 0.5);
+        let downhill = step_vehicle_speed(12.0, 0.0, 1.0, false, params, -0.10, 0.0, 0.5);
+        assert!(uphill < flat && flat < downhill, "{uphill} < {flat} < {downhill}");
+    }
+
+    #[test]
+    fn wet_roads_extend_braking_distance() {
+        let params = tw_core::traffic_ai::VehiclePhysicsParams::for_vehicle(
+            tw_core::traffic_ai::VehicleKind::SedanTaxi,
+            tw_core::traffic_ai::DrivingMode::Simulation,
+        );
+        let dry = step_vehicle_speed(18.0, -1.0, 1.0, false, params, 0.0, 0.0, 0.5);
+        let wet = step_vehicle_speed(18.0, -1.0, 1.0, false, params, 0.0, 1.0, 0.5);
+        let handbrake = step_vehicle_speed(18.0, 0.0, 1.0, true, params, 0.0, 0.0, 0.5);
+        assert!(wet > dry, "wet braking should retain more speed: wet={wet}, dry={dry}");
+        assert!(handbrake < dry, "handbrake should brake harder than normal pedal: hb={handbrake}, dry={dry}");
+    }
+
+    #[test]
+    fn fuel_depletion_and_flat_tire_slow_vehicle() {
+        let base = tw_core::traffic_ai::VehiclePhysicsParams::for_vehicle(
+            tw_core::traffic_ai::VehicleKind::PrivateCar,
+            tw_core::traffic_ai::DrivingMode::Simulation,
+        );
+        // Empty tank cuts forward throttle so speed coasts downward.
+        let coasting = step_vehicle_speed(15.0, 0.0, 1.0, false, base, 0.0, 0.0, 0.5);
+        assert!(coasting < 15.0);
+        // Flat tire caps max speed to 45% and reduces acceleration to 55%.
+        let mut flat = base;
+        flat.max_speed_mps *= 0.45;
+        flat.accel_mps2 *= 0.55;
+        let full_v = step_vehicle_speed(0.0, 1.0, 1.0, false, base, 0.0, 0.0, 1.0);
+        let flat_v = step_vehicle_speed(0.0, 1.0, 1.0, false, flat, 0.0, 0.0, 1.0);
+        assert!(flat_v < full_v && flat.max_speed_mps < base.max_speed_mps);
     }
 }

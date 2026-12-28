@@ -21,9 +21,9 @@ struct Cell {
 fn colors(s: &SignText) -> ([u8; 3], [u8; 3]) {
     const WHITE: [u8; 3] = [250, 250, 246];
     match s.kind {
-        SignKind::StreetName => ([12, 104, 72], WHITE),
-        SignKind::Gantry => ([10, 96, 66], WHITE),
-        SignKind::Plate => ([44, 52, 62], WHITE),
+        SignKind::StreetName => ([8, 120, 76], WHITE),
+        SignKind::Gantry => ([8, 114, 72], WHITE),
+        SignKind::Plate => ([30, 56, 92], WHITE),
         SignKind::ShopFascia | SignKind::ShopVertical => match s.shop.unwrap_or(ShopKind::Other) {
             ShopKind::Convenience => ([236, 240, 236], [20, 120, 70]),
             ShopKind::BubbleTea => ([244, 226, 190], [120, 62, 30]),
@@ -64,18 +64,132 @@ fn layout<'a>(s: &'a SignText, c: &Cell) -> Vec<Line<'a>> {
     let (mut x0, mut w0) = (x + w * 0.04, w * 0.92);
     let mut out = Vec::new();
     if let (Some(r), SignKind::Gantry) = (&s.route, s.kind) {
-        out.push((r.as_str(), x + w * 0.05, y + h * 0.36, w * 0.17, h * 0.28, false));
+        out.push((r.as_str(), x + w * 0.06, y + h * 0.34, w * 0.16, h * 0.30, false));
         x0 = x + w * 0.26;
         w0 = w * 0.70;
     }
-    match &s.en {
-        Some(en) => {
+    match (s.kind, &s.en) {
+        (SignKind::Gantry, Some(en)) => {
+            out.push((&s.zh, x0, y + h * 0.07, w0, h * 0.45, false));
+            out.push((en, x0, y + h * 0.54, w0, h * 0.20, false));
+        }
+        (SignKind::Gantry, None) => {
+            out.push((&s.zh, x0, y + h * 0.08, w0, h * 0.64, false));
+            if s.route.is_some() {
+                out.push(("500m", x + w * 0.78, y + h * 0.77, w * 0.18, h * 0.18, false));
+            }
+        }
+        (_, Some(en)) => {
             out.push((&s.zh, x0, y + h * 0.08, w0, h * 0.56, false));
             out.push((en, x0, y + h * 0.68, w0, h * 0.25, false));
         }
-        None => out.push((&s.zh, x0, y + h * 0.12, w0, h * 0.76, false)),
+        (_, None) => out.push((&s.zh, x0, y + h * 0.12, w0, h * 0.76, false)),
     }
     out
+}
+
+fn draw_gantry_graphics(px: &mut [u8], stride: u32, s: &SignText, c: &Cell) {
+    let put = |px: &mut [u8], xx: u32, yy: u32, col: [u8; 3]| {
+        if xx >= c.x && xx < c.x + c.w && yy >= c.y && yy < c.y + c.h {
+            let i = ((yy * stride + xx) * 4) as usize;
+            px[i..i + 4].copy_from_slice(&[col[0], col[1], col[2], 255]);
+        }
+    };
+    const WHITE: [u8; 3] = [250, 250, 246];
+    // Route shield badge on the left side when a route code is present.
+    if let Some(route) = &s.route {
+        let sx0 = c.x + (c.w as f32 * 0.04) as u32;
+        let sx1 = c.x + (c.w as f32 * 0.24) as u32;
+        let sy0 = c.y + (c.h as f32 * 0.24) as u32;
+        let sy1 = c.y + (c.h as f32 * 0.74) as u32;
+        let sw = sx1.saturating_sub(sx0).max(1);
+        let sh = sy1.saturating_sub(sy0).max(1);
+        let is_freeway = route.starts_with('國');
+        if is_freeway {
+            // Iconic Taiwan 5-petal plum blossom (梅花) freeway shield.
+            let cx = (sx0 + sx1) as f32 * 0.5;
+            let cy = (sy0 + sy1) as f32 * 0.5;
+            let base_r = sw.min(sh) as f32 * 0.39;
+            for yy in sy0..sy1 {
+                for xx in sx0..sx1 {
+                    let dx = xx as f32 - cx;
+                    let dy = yy as f32 - cy;
+                    let d = dx.hypot(dy);
+                    let ang = dy.atan2(dx) + std::f32::consts::FRAC_PI_2;
+                    let petal_r = base_r * (1.0 + 0.22 * (5.0 * ang).cos().abs());
+                    if d <= petal_r {
+                        let border = d >= petal_r - 2.0;
+                        put(px, xx, yy, if border { WHITE } else { [10, 96, 56] });
+                    }
+                }
+            }
+            // Small red-bordered speed-limit circle in the upper-right corner of freeway gantries.
+            let scx = c.x + (c.w as f32 * 0.90) as u32;
+            let scy = c.y + (c.h as f32 * 0.22) as u32;
+            let sr = (c.h as f32 * 0.14).max(4.0);
+            for yy in scy.saturating_sub(sr as u32 + 1)..=(scy + sr as u32 + 1) {
+                for xx in scx.saturating_sub(sr as u32 + 1)..=(scx + sr as u32 + 1) {
+                    let d = (xx as f32 - scx as f32).hypot(yy as f32 - scy as f32);
+                    if d <= sr {
+                        put(px, xx, yy, if d >= sr - 2.0 { [214, 38, 36] } else { WHITE });
+                    }
+                }
+            }
+        } else {
+            // Red expressway shield (e.g. 台64 / 台74 / 台88), blue provincial shield (台1–台9), or white county square.
+            let digits: String = route.chars().filter(|ch| ch.is_ascii_digit()).collect();
+            let is_prov = route.starts_with('台');
+            let is_express = is_prov && digits.len() >= 2 && matches!(digits.chars().next(), Some('6' | '7' | '8'));
+            let (fill, border_col) = if is_express {
+                ([196, 36, 34], WHITE)
+            } else if is_prov {
+                ([24, 92, 178], WHITE)
+            } else {
+                ([242, 244, 240], [32, 34, 38])
+            };
+            for yy in sy0..sy1 {
+                let dy = (yy - sy0).min(sy1 - 1 - yy);
+                for xx in sx0..sx1 {
+                    let dx = (xx - sx0).min(sx1 - 1 - xx);
+                    let on_border = dx < 2 || dy < 2;
+                    put(px, xx, yy, if on_border { border_col } else { fill });
+                }
+            }
+        }
+    }
+    // Multi-lane guidance arrows (`↖ ↑ ↗` on wide gantries, single `↑` on narrower signs).
+    let ay0 = c.y + (c.h as f32 * 0.78) as u32;
+    let ay1 = c.y + (c.h as f32 * 0.94) as u32;
+    let ah = ay1.saturating_sub(ay0).max(4);
+    let head_h = (ah * 3 / 5).max(3);
+    let shaft_hw = (ah / 6).max(1);
+    let lanes: Vec<(u32, i32)> = if s.size[0] >= 10.0 {
+        let base_cx = if s.route.is_some() { c.x + (c.w as f32 * 0.56) as u32 } else { c.x + c.w / 2 };
+        let off = (c.w as f32 * 0.16) as u32;
+        vec![(base_cx.saturating_sub(off), -1), (base_cx, 0), (base_cx.saturating_add(off), 1)]
+    } else if s.size[0] >= 8.0 {
+        let base_cx = if s.route.is_some() { c.x + (c.w as f32 * 0.54) as u32 } else { c.x + c.w / 2 };
+        let off = (c.w as f32 * 0.14) as u32;
+        vec![(base_cx.saturating_sub(off), 0), (base_cx.saturating_add(off), 1)]
+    } else {
+        let base_cx = if s.route.is_some() { c.x + (c.w as f32 * 0.61) as u32 } else { c.x + c.w / 2 };
+        vec![(base_cx, 0)]
+    };
+    for (cx, slant) in lanes {
+        for yy in ay0..ay1 {
+            let rel = yy - ay0;
+            let shift = slant * ((head_h as i32 - rel as i32).max(0) / 2);
+            let row_cx = (cx as i32 + shift).max(0) as u32;
+            let hw = if rel < head_h {
+                ((rel + 1) * ah / (head_h * 2) + 1).max(1)
+            } else {
+                shaft_hw
+            };
+            for xx in row_cx.saturating_sub(hw)..=row_cx.saturating_add(hw) {
+                put(px, xx, yy, WHITE);
+            }
+        }
+    }
 }
 
 /// Stable number of a sign; multiples of seven are old ones that sag and flicker.
@@ -91,9 +205,9 @@ pub fn build(signs: &[SignText], size: u32, to_local: impl Fn([f32; 3]) -> Vec3,
         .enumerate()
         .map(|(i, s)| {
             let px = match s.kind {
-                SignKind::StreetName => 120.0,
-                SignKind::Gantry => 46.0,
-                SignKind::Plate => 64.0,
+                SignKind::StreetName => 150.0,
+                SignKind::Gantry => 58.0,
+                SignKind::Plate => 76.0,
                 _ => 46.0,
             } * size as f32
                 / 1024.0;
@@ -101,8 +215,8 @@ pub fn build(signs: &[SignText], size: u32, to_local: impl Fn([f32; 3]) -> Vec3,
                 sign: i,
                 x: 0,
                 y: 0,
-                w: ((s.size[0] * px) as u32).clamp(16, 340),
-                h: ((s.size[1] * px) as u32).clamp(12, 260),
+                w: ((s.size[0] * px) as u32).clamp(24, 420),
+                h: ((s.size[1] * px) as u32).clamp(16, 300),
             }
         })
         .collect();
@@ -128,15 +242,24 @@ pub fn build(signs: &[SignText], size: u32, to_local: impl Fn([f32; 3]) -> Vec3,
     let height = (y + shelf + 2).next_power_of_two().min(size);
     let mut px = vec![0u8; (size * height * 4) as usize];
     for c in &cells {
-        let (bg, fg) = colors(&signs[c.sign]);
+        let s = &signs[c.sign];
+        let (bg, fg) = colors(s);
+        let border = match s.kind {
+            SignKind::Gantry | SignKind::StreetName | SignKind::Plate => 3,
+            SignKind::ShopVertical => 2,
+            SignKind::ShopFascia => 0,
+        };
         for yy in c.y..c.y + c.h {
             for xx in c.x..c.x + c.w {
                 let i = ((yy * size + xx) * 4) as usize;
-                let edge = signs[c.sign].kind != SignKind::ShopFascia
-                    && (yy < c.y + 2 || yy >= c.y + c.h - 2 || xx < c.x + 2 || xx >= c.x + c.w - 2);
+                let edge = border > 0
+                    && (yy < c.y + border || yy >= c.y + c.h - border || xx < c.x + border || xx >= c.x + c.w - border);
                 let k = if edge { fg } else { bg };
                 px[i..i + 4].copy_from_slice(&[k[0], k[1], k[2], 255]);
             }
+        }
+        if s.kind == SignKind::Gantry {
+            draw_gantry_graphics(&mut px, size, s, c);
         }
     }
     let jobs: Vec<(Line, [u8; 3])> = cells

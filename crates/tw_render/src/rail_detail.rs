@@ -197,6 +197,9 @@ pub fn crossings(t: &WorldTile, g: &mut TileGeometry) {
             }
             m.block(Vec3::new(0.0, 0.0, 0.42), Vec3::new(0.5, 1.15, 0.5), 0.0, 0.95, rgb([206, 206, 200]));
             m.block(Vec3::new(0.0, 1.55, -0.09), Vec3::new(0.62, 0.34, 0.04), 0.0, 1.0, rgb([232, 232, 226]));
+            // Yellow level-crossing emergency push-button box (緊急按鈕箱) with red button.
+            m.block(Vec3::new(0.0, 1.02, -0.14), Vec3::new(0.28, 0.34, 0.14), 0.0, 1.0, yellow);
+            m.block(Vec3::new(0.0, 1.08, -0.22), Vec3::new(0.11, 0.11, 0.04), 0.0, 1.0, rgb([210, 32, 28]));
             g.props.append(&m, foot, yaw, 1.0, [1.0; 3]);
         }
     }

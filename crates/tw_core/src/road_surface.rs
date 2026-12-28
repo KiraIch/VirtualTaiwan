@@ -7,7 +7,7 @@
 
 use crate::contracts::{RoadClass, RoadSegment, TILE_SIZE_M};
 use crate::street_layout::SIDEWALK_M;
-use crate::world_tile::{point_segment, GroundGrid, Junction, RoadStructure, TileRoad, GROUND_RES};
+use crate::world_tile::{point_segment, GroundGrid, Junction, RoadStructure, TileRoad};
 
 const SIZE: f32 = TILE_SIZE_M as f32;
 /// Pavement surface above the roadway.
@@ -18,6 +18,10 @@ pub const ROAD_CLEARANCE_M: f32 = 0.07;
 pub const PLATE_LIFT_M: f32 = 0.045;
 /// A surface this far above the feet is still stepped onto; higher ones are passed underneath.
 pub const STEP_UP_M: f32 = 1.8;
+/// Whoever is on a road (within [`ON_ROAD_M`] of its surface) steps up only this far, and so does not hop onto the
+/// edge of a higher road that reaches over it.
+const ROAD_STEP_UP_M: f32 = 0.35;
+const ON_ROAD_M: f32 = 0.2;
 const CELL_M: f32 = 16.0;
 const CELLS: usize = 16;
 
@@ -81,29 +85,77 @@ fn above_ground(ground: &GroundGrid, x: f32, y: f32) -> f32 {
 /// Drawn surface point `off` meters left of the centerline (without [`road_lift`]).
 pub fn section_point(ground: &GroundGrid, structure: RoadStructure, s: &Section, off: f32) -> [f32; 3] {
     let (x, y) = (s.p[0] + s.n[0] * off, s.p[1] + s.n[1] * off);
-    let z = if structure == RoadStructure::Ground { s.p[2].max(above_ground(ground, x, y)) } else { s.p[2] };
+    let z = match structure {
+        // Keep bridge decks from ever being sliced through by bulging hillside DEM cells.
+        RoadStructure::Ground | RoadStructure::Bridge => s.p[2].max(above_ground(ground, x, y)),
+        RoadStructure::Tunnel => s.p[2],
+    };
     [x, y, z]
 }
 
-/// Drawn height of the plate over a junction.
+/// Drawn height of the plate over a junction. On a slope it tilts with the roads.
 pub fn plate_height(ground: &GroundGrid, j: &Junction, x: f32, y: f32) -> f32 {
-    j.z.max(above_ground(ground, x, y)) + PLATE_LIFT_M
+    let (dx, dy) = (x - j.pos[0], y - j.pos[1]);
+    let r = dx.hypot(dy);
+    // Follow the roads out of the junction; between two of them blend by direction.
+    let (mut rise, mut total) = (0.0f32, 0.0f32);
+    for a in &j.arms {
+        let w = ((dx * a.dir[0] + dy * a.dir[1]) / r.max(1e-3)).max(0.0).powi(6) * a.half_width;
+        rise += w * a.grade * r;
+        total += w;
+    }
+    // The floor keeps a single faint arm from claiming its whole grade: the plate eases off instead of folding.
+    let z = j.z + rise / (total + 0.25 * junction_radius(j)).max(1e-3);
+    z.max(above_ground(ground, x, y)) + PLATE_LIFT_M
 }
 
 pub fn junction_radius(j: &Junction) -> f32 {
     j.arms.iter().map(|a| a.half_width).fold(0.0, f32::max)
 }
 
-/// The terrain is left out where a tunnel ramp cuts through it.
-pub fn open_cut(roads: &[RoadSegment], extra: &[TileRoad], x: f32, y: f32, ground: f32) -> bool {
-    roads.iter().zip(extra).any(|(road, ex)| {
-        ex.structure == RoadStructure::Tunnel
-            && ex.profile.windows(2).any(|w| {
-                let (d, k) = point_segment([x, y], [w[0][0], w[0][1]], [w[1][0], w[1][1]]);
-                let z = w[0][2] + (w[1][2] - w[0][2]) * k;
-                d < road.width_m * 0.5 + 1.0 && ground - z > 0.15 && ground - z < 5.2
-            })
-    })
+/// A tunnel near a tile, not clipped to it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bore {
+    pub line: Vec<[f32; 3]>,
+    pub half: f32,
+}
+
+/// The walls stand this far outside the carriageway.
+pub const TUNNEL_WALL_M: f32 = 0.8;
+/// From this much ground above the roadway on, a tunnel has a roof and the terrain closes over it.
+pub const TUNNEL_COVER_M: f32 = 5.2;
+/// Cells per tile edge of the opening cut into the terrain.
+const CUT_N: usize = TILE_SIZE_M as usize;
+
+/// The terrain is left out where a tunnel runs through it, meter by meter so that the opening fits its walls.
+fn cut_terrain(bores: &[Bore], ground: &GroundGrid) -> Vec<bool> {
+    let mut cut = Vec::new();
+    for b in bores {
+        let (w, last) = (b.half + TUNNEL_WALL_M + 0.1, b.line.len().saturating_sub(2));
+        for (i, s) in b.line.windows(2).enumerate() {
+            let (p, q) = (s[0], s[1]);
+            let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+            let len = dx.hypot(dy).max(1e-3);
+            let range = |a: f32, b: f32| (a.min(b) - w).floor().max(0.0) as usize..(a.max(b) + w).ceil().clamp(0.0, SIZE) as usize;
+            for r in range(p[1], q[1]) {
+                for c in range(p[0], q[0]) {
+                    let (x, y) = (c as f32 + 0.5, r as f32 + 0.5);
+                    let along = ((x - p[0]) * dx + (y - p[1]) * dy) / len;
+                    // Open at the mouths, but not into the road in front of them.
+                    if (i == 0 && along < -1.0) || (i == last && along > len + 1.0) {
+                        continue;
+                    }
+                    let (d, t) = point_segment([x, y], [p[0], p[1]], [q[0], q[1]]);
+                    let over = ground.height(x, y) - (p[2] + (q[2] - p[2]) * t);
+                    if d < w && over > -0.4 && over < TUNNEL_COVER_M + 0.1 {
+                        cut.resize(CUT_N * CUT_N, false);
+                        cut[r * CUT_N + c] = true;
+                    }
+                }
+            }
+        }
+    }
+    cut
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +175,7 @@ pub struct RoadSurface {
     items: Vec<u32>,
     /// Per road: sections with a pavement on the right (index 0) and left side; empty without pavements.
     pub sidewalks: Vec<[Vec<bool>; 2]>,
-    /// Terrain quads removed for tunnel ramps, row-major; empty without tunnels.
+    /// Square meters of terrain removed for tunnels, row-major; empty without tunnels.
     cut: Vec<bool>,
 }
 
@@ -158,7 +210,7 @@ fn cell_of(v: f32) -> usize {
 }
 
 impl RoadSurface {
-    pub fn build(roads: &[RoadSegment], extra: &[TileRoad], junctions: &[Junction], ground: &GroundGrid) -> Self {
+    pub fn build(roads: &[RoadSegment], extra: &[TileRoad], junctions: &[Junction], ground: &GroundGrid, bores: &[Bore]) -> Self {
         let mut out = Self {
             sidewalks: vec![Default::default(); roads.len()],
             ..Self::default()
@@ -211,16 +263,7 @@ impl RoadSurface {
                 out.tris.push(([at(0.0, 0.0), at(a(k), r), at(a(k + 1), r)], SurfaceKind::Ground));
             }
         }
-        if extra.iter().any(|e| e.structure == RoadStructure::Tunnel) {
-            let n = GROUND_RES - 1;
-            let step = SIZE / n as f32;
-            out.cut = (0..n * n)
-                .map(|i| {
-                    let (x, y) = (((i % n) as f32 + 0.5) * step, ((i / n) as f32 + 0.5) * step);
-                    open_cut(roads, extra, x, y, ground.height(x, y))
-                })
-                .collect();
-        }
+        out.cut = cut_terrain(bores, ground);
         let bounds = |t: &[[f32; 3]; 3]| {
             let f = |k: usize, m: fn(f32, f32) -> f32| m(m(t[0][k], t[1][k]), t[2][k]);
             [f(0, f32::min), f(1, f32::min), f(0, f32::max), f(1, f32::max)]
@@ -257,10 +300,15 @@ impl RoadSurface {
         }
     }
 
-    fn is_cut(&self, x: f32, y: f32) -> bool {
-        let n = GROUND_RES - 1;
-        let c = |v: f32| ((v / SIZE * n as f32) as usize).min(n - 1);
-        self.cut.get(c(y) * n + c(x)).copied().unwrap_or(false)
+    /// True where the terrain is left out for a tunnel.
+    pub fn is_cut(&self, x: f32, y: f32) -> bool {
+        let c = |v: f32| (v.max(0.0) as usize).min(CUT_N - 1);
+        self.cut.get(c(y) * CUT_N + c(x)).copied().unwrap_or(false)
+    }
+
+    /// True when [`is_cut`](Self::is_cut) holds anywhere in this tile.
+    pub fn has_cut(&self) -> bool {
+        !self.cut.is_empty()
     }
 }
 
@@ -286,16 +334,21 @@ pub fn on_carriageway(roads: &[RoadSegment], extra: &[TileRoad], skip: Option<us
 /// With the current height `foot` the highest surface that can be stepped onto wins, so viaducts can be
 /// driven on and walked under. Without it the topmost surface lying on the terrain is returned.
 pub fn stand_height<'a>(ground: f32, own: &RoadSurface, p: [f32; 2], neighbours: impl IntoIterator<Item = (&'a RoadSurface, [f32; 2])>, foot: Option<f32>) -> f32 {
-    let reach = foot.map_or(f32::INFINITY, |z| z + STEP_UP_M);
-    let (mut best, mut lowest, mut in_tunnel) = (f32::NEG_INFINITY, f32::INFINITY, false);
+    let (near, far) = foot.map_or((f32::INFINITY, f32::INFINITY), |z| (z + ROAD_STEP_UP_M, z + STEP_UP_M));
+    let (mut best, mut steady, mut lowest) = (f32::NEG_INFINITY, f32::NEG_INFINITY, f32::INFINITY);
+    let (mut in_tunnel, mut on_road) = (false, false);
     let mut take = |kind: SurfaceKind, z: f32| {
         in_tunnel |= kind == SurfaceKind::Tunnel;
         if foot.is_none() && kind != SurfaceKind::Ground {
             return;
         }
         lowest = lowest.min(z);
-        if z <= reach {
+        on_road |= foot.is_some_and(|f| (z - f).abs() <= ON_ROAD_M);
+        if z <= far {
             best = best.max(z);
+        }
+        if z <= near {
+            steady = steady.max(z);
         }
     };
     own.visit(p[0], p[1], &mut take);
@@ -305,11 +358,15 @@ pub fn stand_height<'a>(ground: f32, own: &RoadSurface, p: [f32; 2], neighbours:
     // Inside a ramp cut there is no terrain above the roadway.
     if !(foot.is_some() && in_tunnel && own.is_cut(p[0], p[1])) {
         lowest = lowest.min(ground);
-        if ground <= reach {
+        if ground <= far {
             best = best.max(ground);
+            // Never below the terrain, not even on a road.
+            steady = steady.max(ground);
         }
     }
-    if best.is_finite() {
+    if on_road {
+        steady
+    } else if best.is_finite() {
         best
     } else {
         lowest
@@ -345,6 +402,23 @@ mod tests {
             .collect();
         let chunk = MapChunk::decode(&raw);
         (80..84).flat_map(|y| (40..44).map(move |x| [x, y])).map(|t| build_world_tile(t, None, Some(&chunk))).collect()
+    }
+
+    /// Two decks that overlap: whoever drives on one stays on it.
+    #[test]
+    fn driving_does_not_hop_onto_the_edge_of_a_higher_road() {
+        let flat = |z: f32, y: f32| {
+            let mut s = RoadSurface::default();
+            s.quad([[0.0, y, z], [100.0, y, z], [100.0, y + 10.0, z], [0.0, y + 10.0, z]], SurfaceKind::Deck);
+            (s.start, s.items) = bucket(s.tris.iter().map(|_| [0.0, y, 100.0, y + 10.0]), CELLS, cell_of);
+            s
+        };
+        let (low, high) = (flat(20.0, 40.0), flat(21.2, 45.0));
+        let at = |foot: f32| stand_height(5.0, &low, [50.0, 47.0], [(&high, [50.0, 47.0])], Some(foot));
+        assert!((at(20.05) - 20.0).abs() < 1e-3);
+        assert!((at(21.2) - 21.2).abs() < 1e-3);
+        // Coming from neither of them, the higher one within reach still wins.
+        assert!((at(20.6) - 21.2).abs() < 1e-3);
     }
 
     #[test]

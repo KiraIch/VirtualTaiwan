@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
+use tw_core::fuel::{FuelSpec, LOW_FUEL};
 use tw_core::contracts::{PlayerTransform, TransitV1, WeatherState, SCHEMA_VERSION_V1};
-use tw_core::collision::Mover;
+use tw_core::collision::{Mover, MoverKind};
 use tw_core::crowd::{activity_at, queue_places, traffic_at, without_umbrella, Crowd, QueueFor, WalkNet, WalkerPose};
 use tw_core::level_crossing::is_closed;
 use tw_core::map_chunk::ShopKind;
@@ -24,7 +25,7 @@ use tw_core::world_tile::WorldTile;
 use tw_debug::hud::{HudPanels, HudSlot};
 use tw_debug::DebugOverlayState;
 
-use crate::actors::{braking, bus_variant, cabin_model, person_model, rainy_scooter_model, sitting_model, train_model, turn_model, vehicle_model, wheel_tag, Actors, HAZARD_LIGHTS};
+use crate::actors::{braking, bus_variant, cabin_model, person_model, rainy_scooter_model, sitting_model, train_model, turn_model, vehicle_model, wheel_tag, wreck_model, Actors, HAZARD_LIGHTS};
 use crate::big_map::Navigator;
 use crate::frame_gate::next_frame;
 use crate::physics_bridge::{ActiveDeltaStore, InteractionToast};
@@ -32,10 +33,12 @@ use crate::props::WALK_POSES;
 use crate::scenery::Cabin;
 use crate::storage;
 use crate::tier_config::TierConfig;
-use crate::world_stream::{body_of, body_position, source_label, JsonAsset, Obstacles, OriginSet, PlayerExplorer, StreamedTiles, TravelRequest, WorldTileStore};
+use crate::world_stream::{body_of, body_position, source_label, ExplosionEvent, JsonAsset, Obstacles, OriginSet, PlayerExplorer, PlayerImpact, StreamedTiles, TravelRequest, WallImpact, WorldTileStore};
 
 const BOARDING_RANGE_M: f64 = 24.0;
 const TRAIN_RANGE_M: f64 = 1_600.0;
+const PARKED_ID_BASE: usize = 2_000_000;
+const QUEUE_ID_BASE: usize = 3_000_000;
 
 /// Vehicle the player rides as a passenger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +49,10 @@ pub enum Ride {
     StreetBus(usize),
     Train { line: usize, train: u32, car: u8 },
 }
+
+/// Active player horn triggered with `H` while driving.
+#[derive(Debug, Clone, Copy, Message)]
+pub struct PlayerHorn;
 
 /// Active player driving state.
 #[derive(Debug, Resource)]
@@ -103,6 +110,10 @@ pub struct Ambient {
     shown: Vec<ShownVehicle>,
     /// Last height of every scheduled bus, so that it stays on the bridge it drove onto, and its wheels.
     buses: HashMap<usize, (f32, ShownVehicle)>,
+    /// Remaining alarm seconds for bumped illegally-parked cars.
+    parked_alarms: HashMap<usize, f32>,
+    /// Recoil offset `[east, north]` and remaining seconds for bumped queued pedestrians.
+    queue_recoils: HashMap<usize, ([f32; 2], f32)>,
     graph_task: Option<Task<(RoadGraph, WalkNet)>>,
     graph_revision: u64,
     /// Tiles the road graph was built from.
@@ -166,6 +177,14 @@ impl Ambient {
         self.rail.as_ref()
     }
 
+    pub fn walkers(&self) -> &[WalkerPose] {
+        &self.walkers
+    }
+
+    pub fn rescue_near(&mut self, center: [f64; 2], radius_m: f64) -> usize {
+        self.crowd.rescue_near(center, radius_m)
+    }
+
     /// The road graph matches the loaded tiles.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn graph_is_current(&self, store: &WorldTileStore) -> bool {
@@ -178,6 +197,12 @@ impl Ambient {
 struct PendingDocs {
     transit: Option<Handle<JsonAsset>>,
     rail: Option<Handle<JsonAsset>>,
+}
+
+/// Tracks visited Taiwanese landmarks for the travel stamp passport (集章護照).
+#[derive(Debug, Default, Resource)]
+pub struct StampPassport {
+    pub visited: std::collections::HashSet<usize>,
 }
 
 /// Plugin simulating dynamic buses, metro schedules, live traffic AI, 200 NPCs, and live HUD.
@@ -194,6 +219,8 @@ impl Plugin for VehicleControlPlugin {
         };
         let graph = RoadGraph::from_tiles(&[]);
         app.init_resource::<VehicleControlState>()
+            .init_resource::<StampPassport>()
+            .add_message::<PlayerHorn>()
             .insert_resource(LiveTransitSim(TransitSimulator::from_contract(&empty)))
             .insert_resource(LiveTrafficSim(TrafficSimulator::new(&graph, 0, 2026)))
             .insert_resource(LiveRoadGraph(graph))
@@ -207,6 +234,8 @@ impl Plugin for VehicleControlPlugin {
                 vehicles: Vec::new(),
                 shown: Vec::new(),
                 buses: HashMap::new(),
+                parked_alarms: HashMap::new(),
+                queue_recoils: HashMap::new(),
                 graph_task: None,
                 graph_revision: 0,
                 graph_tiles: Vec::new(),
@@ -222,6 +251,7 @@ impl Plugin for VehicleControlPlugin {
                     handle_quicksave_load,
                     refresh_road_graph,
                     step_simulations,
+                    handle_player_impacts,
                     sync_actors,
                     update_status_hud_throttled,
                 )
@@ -264,25 +294,85 @@ fn next_vehicle(current: Option<VehicleKind>) -> Option<VehicleKind> {
         None => Some(VehicleKind::Scooter125cc),
         Some(VehicleKind::Scooter125cc) => Some(VehicleKind::SedanTaxi),
         Some(VehicleKind::SedanTaxi) => Some(VehicleKind::PrivateCar),
-        Some(VehicleKind::PrivateCar) => Some(VehicleKind::YouBike),
-        Some(VehicleKind::YouBike | VehicleKind::CityBus | VehicleKind::Truck) => None,
+        Some(VehicleKind::PrivateCar) => Some(VehicleKind::CityBus),
+        Some(VehicleKind::CityBus) => Some(VehicleKind::Truck),
+        Some(VehicleKind::Truck) => Some(VehicleKind::YouBike),
+        Some(VehicleKind::YouBike) => None,
     }
+}
+
+/// Returns the nearest gas pump or battery swap cabinet within `16.0 m` of `(x, z)` in Bevy space.
+fn nearest_service_station(store: &WorldTileStore, x: f32, z: f32) -> Option<ItemKind> {
+    let mut best: Option<(f32, ItemKind)> = None;
+    for t in store.tiles_around(store.tile_of(x, z), 1) {
+        let c = store.tile_corner(t.tile.tile_id);
+        for item in &t.detail.items {
+            if matches!(item.kind, ItemKind::FuelPump | ItemKind::BatterySwap) {
+                let d = Vec2::new(c.x + item.pos[0] - x, c.z - item.pos[1] - z).length();
+                if d < 16.0 && best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, item.kind));
+                }
+            }
+        }
+        // Also allow refueling right beside any building mapped as `ShopKind::Fuel`.
+        for (b, ex) in t.tile.buildings.iter().zip(&t.detail.buildings) {
+            if ex.shops.iter().any(|s| s.kind == ShopKind::Fuel) && !b.footprint.is_empty() {
+                let n = b.footprint.len() as f64;
+                let cx = b.footprint.iter().map(|p| p[0]).sum::<f64>() / n;
+                let cy = b.footprint.iter().map(|p| p[1]).sum::<f64>() / n;
+                let d = Vec2::new(c.x + cx as f32 - x, c.z - cy as f32 - z).length();
+                if d < 22.0 && best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, ItemKind::FuelPump));
+                }
+            }
+        }
+    }
+    best.map(|(_, k)| k)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn handle_driving_and_boarding_inputs(
     keys: Res<ButtonInput<KeyCode>>,
     store: Res<WorldTileStore>,
-    ambient: Res<Ambient>,
+    mut ambient: ResMut<Ambient>,
     mut ctrl: ResMut<VehicleControlState>,
     mut transit: ResMut<LiveTransitSim>,
+    nav: Res<Navigator>,
     mut player: Query<(&Transform, &mut PlayerExplorer)>,
     obstacles: Res<Obstacles>,
     mut toast: ResMut<InteractionToast>,
+    mut horn: MessageWriter<PlayerHorn>,
 ) {
     let Some((tf, mut ex)) = player.iter_mut().next() else { return };
     if ctrl.menu_open {
         return;
+    }
+    if keys.just_pressed(KeyCode::KeyH) && ctrl.active_vehicle.is_some() && ctrl.riding.is_none() {
+        horn.write(PlayerHorn);
+        let at = body_position(tf, &ex);
+        let fwd = Vec2::new(-ex.yaw_rad.sin(), -ex.yaw_rad.cos());
+        let right = Vec2::new(ex.yaw_rad.cos(), -ex.yaw_rad.sin());
+        let here = store.to_world(at.x, at.z);
+        let mut alerted = 0usize;
+        let targets: Vec<(usize, [f64; 2])> = ambient
+            .walkers
+            .iter()
+            .filter_map(|w| {
+                let d = Vec2::new((w.pos[0] - here[0]) as f32, -(w.pos[1] - here[1]) as f32);
+                let dist = d.length();
+                if dist > 12.0 || dist < 0.1 || d.dot(fwd) < 0.0 {
+                    return None;
+                }
+                let side = if d.dot(right) >= 0.0 { 1.0 } else { -1.0 };
+                Some((w.id, [f64::from(right.x * side), f64::from(-right.y * side)]))
+            })
+            .collect();
+        for (id, dir) in targets {
+            ambient.crowd.knock_walker(id, dir, 1.4);
+            alerted += 1;
+        }
+        toast.message = if alerted > 0 { format!("嗶嗶！（{alerted} 名行人讓路）") } else { "嗶嗶！".to_string() };
+        toast.timer_s = 0.9;
     }
     if keys.just_pressed(KeyCode::KeyM) {
         ctrl.driving_mode = ctrl.driving_mode.toggle();
@@ -346,6 +436,210 @@ fn handle_driving_and_boarding_inputs(
             }
             info!("YouBike {} ({}/{})", st.name, st.available_bikes, st.capacity);
         }
+    }
+
+    if ctrl.active_vehicle.is_some() && ctrl.riding.is_none() {
+        if keys.just_pressed(KeyCode::KeyY) {
+            ex.high_beam = !ex.high_beam;
+            toast.message = if ex.high_beam { "🔦 遠光燈：開" } else { "🔦 遠光燈：關" }.to_string();
+            toast.timer_s = 1.1;
+        }
+        if keys.just_pressed(KeyCode::KeyC) {
+            ex.hazard_lights = !ex.hazard_lights;
+            toast.message = if ex.hazard_lights { "⚠ 雙黃警示燈：開" } else { "⚠ 雙黃警示燈：關" }.to_string();
+            toast.timer_s = 1.1;
+        }
+        if keys.just_pressed(KeyCode::KeyG) {
+            if let Some(station) = nearest_service_station(&store, body.x, body.z) {
+                ex.fuel_level = 1.0;
+                ex.vehicle_hp = 1.0;
+                ex.flat_tire = false;
+                ex.vehicle_burning_s = 0.0;
+                toast.message = match station {
+                    ItemKind::BatterySwap => "🔋 換電完成！電量 100%",
+                    _ => "⛽ 加滿油並完成車輛檢修！",
+                }
+                .to_string();
+                toast.timer_s = 2.2;
+            }
+        }
+        if keys.just_pressed(KeyCode::Digit1) {
+            ex.dash_backlight_blue = !ex.dash_backlight_blue;
+            toast.message = if ex.dash_backlight_blue { "儀表背光：冰藍" } else { "儀表背光：紅橘" }.to_string();
+            toast.timer_s = 1.1;
+        }
+        if keys.just_pressed(KeyCode::Digit2) {
+            if ctrl.active_vehicle == Some(VehicleKind::Scooter125cc) {
+                ex.scooter_trunk_items = (ex.scooter_trunk_items + 1) % 3;
+                ex.trunk_open = !ex.trunk_open;
+                toast.message = format!("🛵 機車後箱（{}／2 件物品）", ex.scooter_trunk_items);
+            } else {
+                ex.door_open = !ex.door_open;
+                toast.message = if ex.door_open { "🚪 車門：開啟" } else { "🚪 車門：關閉" }.to_string();
+            }
+            toast.timer_s = 1.3;
+        }
+        if keys.just_pressed(KeyCode::Digit3) {
+            match (ex.hood_open, ex.trunk_open) {
+                (false, false) => {
+                    ex.hood_open = true;
+                    toast.message = "🔧 引擎蓋：開啟".to_string();
+                }
+                (true, false) => {
+                    ex.hood_open = false;
+                    ex.trunk_open = true;
+                    toast.message = "🧳 後車廂：開啟".to_string();
+                }
+                _ => {
+                    ex.hood_open = false;
+                    ex.trunk_open = false;
+                    toast.message = "🔧 引擎蓋／後車廂：關閉".to_string();
+                }
+            }
+            toast.timer_s = 1.3;
+        }
+        if keys.just_pressed(KeyCode::Digit4) && ctrl.active_vehicle == Some(VehicleKind::SedanTaxi) {
+            ex.taxi_status = (ex.taxi_status + 1) % 3;
+            if ex.taxi_status == 1 {
+                ex.trip_m = 0.0;
+            }
+            toast.message = match ex.taxi_status {
+                0 => "🚕 計程車狀態：空車",
+                1 => "🚕 計程車狀態：載客（開始跳表）",
+                _ => "🚕 計程車狀態：停駛",
+            }
+            .to_string();
+            toast.timer_s = 1.5;
+        }
+        if keys.just_pressed(KeyCode::Digit6) {
+            ex.engine_on = !ex.engine_on;
+            ex.cruise_mps = None;
+            ex.autopilot = false;
+            toast.message = if ex.engine_on { "🔑 引擎已啟動" } else { "🔑 引擎已熄火" }.to_string();
+            toast.timer_s = 1.3;
+        }
+        if keys.just_pressed(KeyCode::Digit7) {
+            if nav.to.is_some() {
+                ex.autopilot = !ex.autopilot;
+                ex.cruise_mps = None;
+                toast.message = if ex.autopilot { "🤖 自動駕駛至導航目的地：開" } else { "🤖 自動駕駛：關" }.to_string();
+            } else if ex.cruise_mps.is_some() {
+                ex.cruise_mps = None;
+                toast.message = "🚗 定速巡航：關".to_string();
+            } else {
+                let spd = ex.current_speed_mps.max(8.0);
+                ex.cruise_mps = Some(spd);
+                toast.message = format!("🚗 定速巡航：{:.0} km/h", spd * 3.6);
+            }
+            toast.timer_s = 1.5;
+        }
+        if keys.just_pressed(KeyCode::Digit8) {
+            ex.fog_lights = !ex.fog_lights;
+            toast.message = if ex.fog_lights { "🌫 霧燈：開" } else { "🌫 霧燈：關" }.to_string();
+            toast.timer_s = 1.1;
+        }
+        if keys.just_pressed(KeyCode::Digit9) {
+            const PAINTS: [&str; 6] = ["珍珠白", "曜石黑", "鋼鐵銀", "競速紅", "寶石藍", "計程黃"];
+            ex.paint_idx = (ex.paint_idx + 1) % 6;
+            toast.message = format!("🎨 車身烤漆：{}", PAINTS[usize::from(ex.paint_idx)]);
+            toast.timer_s = 1.2;
+        }
+        if keys.just_pressed(KeyCode::Digit0) {
+            ex.helmet_on = !ex.helmet_on;
+            toast.message = if ex.helmet_on { "🪖 安全帽／雨衣：已穿戴" } else { "🪖 安全帽／雨衣：已脫下" }.to_string();
+            toast.timer_s = 1.2;
+        }
+        if keys.just_pressed(KeyCode::Minus) {
+            const PLATES: [&str; 6] = ["TPE-8888", "ABC-1234", "NTW-5200", "RDE-0101", "EVG-9999", "KHH-6666"];
+            let next = PLATES.iter().position(|p| *p == ex.license_plate).map_or(0, |i| (i + 1) % PLATES.len());
+            ex.license_plate = PLATES[next].to_string();
+            toast.message = format!("🪪 車牌已更換：{}", ex.license_plate);
+            toast.timer_s = 1.4;
+        }
+        if keys.just_pressed(KeyCode::Equal) {
+            if ctrl.active_vehicle == Some(VehicleKind::Scooter125cc) {
+                ex.tandem_passenger = !ex.tandem_passenger;
+                toast.message = if ex.tandem_passenger { "🛵 機車雙載：乘客已上車" } else { "🛵 機車雙載：乘客已下車" }.to_string();
+                toast.timer_s = 1.4;
+            } else if matches!(nearest_service_station(&store, body.x, body.z), Some(ItemKind::FuelPump)) {
+                ex.car_wash_s = 3.5;
+                ex.vehicle_hp = 1.0;
+                toast.message = "🧼 自動洗車中… 車身煥然一新！".to_string();
+                toast.timer_s = 2.4;
+            }
+        }
+    } else if ctrl.riding.is_none() {
+        if keys.just_pressed(KeyCode::KeyU) && (ex.swimming || store.water_level(body.x, body.z).is_some()) {
+            ex.boat_mode = !ex.boat_mode;
+            toast.message = if ex.boat_mode { "🚤 快艇模式：啟動" } else { "🚤 快艇模式：收起" }.to_string();
+            toast.timer_s = 1.4;
+        }
+        if keys.just_pressed(KeyCode::ControlLeft) {
+            ex.crouch_toggle = !ex.crouch_toggle;
+            toast.message = if ex.crouch_toggle { "蹲下" } else { "起身" }.to_string();
+            toast.timer_s = 0.8;
+        }
+        if keys.just_pressed(KeyCode::KeyT) {
+            let near_taxi = ambient.vehicles.iter().any(|v| v.kind == VehicleKind::SedanTaxi && dist(v.position) < 12.0);
+            if near_taxi {
+                ctrl.active_vehicle = Some(VehicleKind::SedanTaxi);
+                ex.taxi_status = 1;
+                ex.trip_m = 0.0;
+                toast.message = "🚕 招手攔到計程車！已上車（夜間加成自動計算）".to_string();
+                toast.timer_s = 2.2;
+            } else {
+                let near_cvs = store.tiles_around(store.tile_of(body.x, body.z), 0).any(|t| {
+                    let c = store.tile_corner(t.tile.tile_id);
+                    t.tile.buildings.iter().zip(&t.detail.buildings).any(|(b, ex_b)| {
+                        ex_b.shops.iter().any(|s| s.kind == ShopKind::Convenience)
+                            && !b.footprint.is_empty()
+                            && {
+                                let n = b.footprint.len() as f64;
+                                let cx = b.footprint.iter().map(|p| p[0]).sum::<f64>() / n;
+                                let cy = b.footprint.iter().map(|p| p[1]).sum::<f64>() / n;
+                                Vec2::new(c.x + cx as f32 - body.x, c.z - cy as f32 - body.z).length() < 12.0
+                            }
+                    })
+                });
+                if near_cvs {
+                    let item = if ((ctrl.world_time_s as u64) & 1) == 0 { 0u8 } else { 1u8 };
+                    ex.held_consumable = Some(item);
+                    toast.message = if item == 0 {
+                        "🛍 店員：「歡迎光臨！珍珠奶茶 65 元，謝謝光臨！」（按 5 飲用）"
+                    } else {
+                        "🛍 店員：「歡迎光臨！便當 85 元，微波好了請慢用！」（按 5 食用）"
+                    }
+                    .to_string();
+                    toast.timer_s = 3.0;
+                }
+            }
+        }
+        if keys.just_pressed(KeyCode::Digit5) {
+            if let Some(item) = ex.held_consumable.take() {
+                toast.message = if item == 0 {
+                    "🧋 喝完珍珠奶茶，精神百倍！"
+                } else {
+                    "🍱 吃完便當，體力恢復！"
+                }
+                .to_string();
+                toast.timer_s = 2.0;
+            }
+        }
+    }
+    if keys.just_pressed(KeyCode::F7) {
+        ex.dashcam_on = !ex.dashcam_on;
+        toast.message = if ex.dashcam_on { "📹 行車紀錄器模式：開" } else { "📹 行車紀錄器模式：關" }.to_string();
+        toast.timer_s = 1.3;
+    }
+    if keys.just_pressed(KeyCode::F5) {
+        ex.drone_mode = !ex.drone_mode;
+        if ex.drone_mode {
+            ex.drone_return = tf.translation;
+            toast.message = "🛸 空拍機視角：開（Space 爬升 / Ctrl 下降 / F5 返回）".to_string();
+        } else {
+            toast.message = "🛸 空拍機視角：關".to_string();
+        }
+        toast.timer_s = 1.8;
     }
 }
 
@@ -528,7 +822,7 @@ pub fn sync_actors(
     time: Res<Time>,
     store: Res<WorldTileStore>,
     graph: Res<LiveRoadGraph>,
-    traffic: Res<LiveTrafficSim>,
+    mut traffic: ResMut<LiveTrafficSim>,
     transit: Res<LiveTransitSim>,
     npcs: Res<LiveNpcSim>,
     mut ctrl: ResMut<VehicleControlState>,
@@ -537,6 +831,8 @@ pub fn sync_actors(
     mut obstacles: ResMut<Obstacles>,
     debug: Res<DebugOverlayState>,
     mut queue_age_s: Local<f32>,
+    mut explosions: MessageWriter<ExplosionEvent>,
+    mut toast: ResMut<InteractionToast>,
     mut player: Query<(&mut Transform, &mut PlayerExplorer)>,
 ) {
     let Some((mut ptf, mut ex)) = player.iter_mut().next() else { return };
@@ -549,11 +845,13 @@ pub fn sync_actors(
     // What the player may bump into this frame.
     let solid = &mut obstacles.0;
     solid.clear();
-    let mover = |p: Vec2, yaw: f32, half: [f32; 2], z: f32| Mover {
+    let mover = |p: Vec2, yaw: f32, half: [f32; 2], z: f32, kind: MoverKind, id: usize| Mover {
         p: [p.x, -p.y],
         dir: [-yaw.sin(), yaw.cos()],
         half,
         z,
+        kind,
+        id,
     };
     const SOLID_RANGE_M: f32 = 30.0;
 
@@ -572,7 +870,7 @@ pub fn sync_actors(
                 actors.frame.push((cabin_model(Some(c.kind)), pose));
             }
             if near(p.x, p.y, SOLID_RANGE_M) {
-                solid.push(mover(p, yaw, [9.8, 1.45], at.y));
+                solid.push(mover(p, yaw, [9.8, 1.45], at.y, MoverKind::Train, c.train as usize));
             }
             actors.frame.push((train_model(c.kind, end), pose));
         }
@@ -602,34 +900,71 @@ pub fn sync_actors(
         // Bridges, ramps and tunnels know their height; every other road lies on the ground.
         let drawn = store.surface(p.x, p.y, v.graded.then_some(v.z));
         let y = if v.graded && (drawn - v.z).abs() > 1.2 { v.z } else { drawn };
-        let at = Vec3::new(p.x, y, p.y);
-        if near(p.x, p.y, SOLID_RANGE_M) {
-            solid.push(mover(p, -s.heading_rad, [vehicle_length(v.kind) as f32 * 0.5, vehicle_width(v.kind) as f32 * 0.5], y));
+        let launch = Vec3::new(v.launch_off[0], v.launch_off[2], -v.launch_off[1]);
+        let at = Vec3::new(p.x, y, p.y) + launch;
+        if near(p.x, p.y, SOLID_RANGE_M) && v.launch_off[2] < 1.2 && !v.exploded {
+            solid.push(mover(p, -s.heading_rad, [vehicle_length(v.kind) as f32 * 0.5, vehicle_width(v.kind) as f32 * 0.5], y, MoverKind::Vehicle, v.id));
         }
-        let model = if raining && v.kind == VehicleKind::Scooter125cc { rainy_scooter_model(v.id) } else { vehicle_model(v.kind, v.id) };
+        // Moving AI vehicles can knock an on-foot player flying!
+        if ctrl.active_vehicle.is_none() && ctrl.riding.is_none() && v.speed_mps > 3.5 && !v.exploded && ex.jump_offset_m < 0.8 && ex.launch_vel.length_squared() < 1.0 {
+            let dp = Vec2::new(ptf.translation.x - at.x, ptf.translation.z - at.z);
+            if dp.length() < 1.65 && (ptf.translation.y - at.y - 1.2).abs() < 2.2 {
+                let d = dp.normalize_or(Vec2::new(v.heading_rad.sin(), -v.heading_rad.cos()));
+                let spd = v.speed_mps.clamp(4.0, 14.0);
+                ex.launch_vel = Vec3::new(d.x * spd * 1.15, (spd * 0.65).clamp(4.5, 10.5), d.y * spd * 1.15);
+                ex.sway.impact(spd);
+                ex.injury_daze_s = 2.6;
+                toast.message = "被車輛撞飛了！".to_string();
+                toast.timer_s = 2.0;
+            }
+        }
+        let model = if v.exploded {
+            wreck_model(v.kind)
+        } else if raining && v.kind == VehicleKind::Scooter125cc {
+            rainy_scooter_model(v.id)
+        } else {
+            vehicle_model(v.kind, v.id)
+        };
         let close = near(p.x, p.y, 150.0);
-        let pose = Transform::from_translation(at).with_rotation(if close { slope_pose(&store, at, -s.heading_rad, v) * Quat::from_rotation_z(s.lean_rad) } else { Quat::from_rotation_y(-s.heading_rad) });
+        let tumble = if v.launch_spin != 0.0 || v.exploded {
+            Quat::from_euler(EulerRot::XZY, v.launch_spin, 0.0, v.launch_spin * 0.6)
+        } else {
+            Quat::IDENTITY
+        };
+        let pose = Transform::from_translation(at).with_rotation(if close { slope_pose(&store, at, -s.heading_rad, v) * Quat::from_rotation_z(s.lean_rad) * tumble } else { Quat::from_rotation_y(-s.heading_rad) * tumble });
         if ctrl.riding == Some(Ride::StreetBus(v.id)) {
             seat = Some((pose * Cabin::bus().eye(), -s.heading_rad));
             actors.frame.push((cabin_model(None), pose));
         }
-        actors.push_rolling(if v.braking { braking(model) } else { model }, pose, if close { wheel_tag(s.rolled_m, s.steer_rad) } else { 0 });
-        if let Some(side) = v.signal.filter(|_| blink && close) {
+        actors.push_rolling(if v.braking && !v.exploded { braking(model) } else { model }, pose, if close && !v.exploded { wheel_tag(s.rolled_m, s.steer_rad) } else { 0 });
+        if let Some(side) = v.signal.filter(|_| blink && close && !v.exploded) {
             actors.frame.push((turn_model(v.kind, side == Side::Right), pose));
         }
-        if v.siren && (time.elapsed_secs() * 4.0).fract() < 0.5 {
+        if v.siren && !v.exploded && (time.elapsed_secs() * 4.0).fract() < 0.5 {
             actors.frame.push((HAZARD_LIGHTS, pose));
         }
     }
+    let dt = time.delta_secs();
+    ambient.parked_alarms.retain(|_, t| {
+        *t -= dt;
+        *t > 0.0
+    });
+    ambient.queue_recoils.retain(|_, (_, t)| {
+        *t -= dt;
+        *t > 0.0
+    });
+    let alarm_blink = (time.elapsed_secs() * 5.0).fract() < 0.5;
     ambient.shown.truncate(ambient.vehicles.len());
-    for h in traffic.0.illegal_parking_world_poses(&graph.0) {
+    for (idx, h) in traffic.0.illegal_parking_world_poses(&graph.0).into_iter().enumerate() {
         let p = store.to_local(h.position[0], h.position[1]);
         let tf = Transform::from_xyz(p.x, store.sample_elevation(p.x, p.y), p.y).with_rotation(Quat::from_rotation_y(-h.heading_rad));
+        let pid = PARKED_ID_BASE + idx;
         if near(p.x, p.y, SOLID_RANGE_M) {
-            solid.push(mover(p, -h.heading_rad, [2.3, 0.9], tf.translation.y));
+            solid.push(mover(p, -h.heading_rad, [2.3, 0.9], tf.translation.y, MoverKind::Vehicle, pid));
         }
         actors.frame.push((vehicle_model(VehicleKind::PrivateCar, 3), tf));
-        if blink {
+        let alarmed = ambient.parked_alarms.contains_key(&pid);
+        if if alarmed { alarm_blink } else { blink } {
             actors.frame.push((HAZARD_LIGHTS, tf));
         }
     }
@@ -649,7 +984,7 @@ pub fn sync_actors(
             actors.frame.push((cabin_model(None), pose));
         }
         if near(p.x, p.y, SOLID_RANGE_M) {
-            solid.push(mover(p, -b.heading_rad, [5.9, 1.25], y));
+            solid.push(mover(p, -b.heading_rad, [5.9, 1.25], y, MoverKind::Vehicle, usize::MAX - b.id));
         }
         let model = vehicle_model(VehicleKind::CityBus, bus_variant(&b.route_name));
         let halts = b.dwell_remaining_s > 0.0;
@@ -662,18 +997,38 @@ pub fn sync_actors(
     let walkers = &mut ambient.walkers;
     ambient.crowd.poses(walkers);
     let t = ctrl.world_time_s;
+    let mut gawk_spot: Option<[f64; 2]> = ambient
+        .vehicles
+        .iter()
+        .find(|v| v.burning || v.exploded)
+        .map(|v| v.position);
     for w in walkers.iter() {
+        if gawk_spot.is_none() && w.injured == 2 {
+            gawk_spot = Some(w.pos);
+        }
         let p = store.to_local(w.pos[0], w.pos[1]);
         let y = store.sample_elevation(p.x, p.y);
-        if near(p.x, p.y, SOLID_RANGE_M) {
-            solid.push(mover(p, 0.0, [0.24, 0.24], y));
+        if near(p.x, p.y, SOLID_RANGE_M) && w.injured < 2 {
+            solid.push(mover(p, 0.0, [0.24, 0.24], y, MoverKind::Pedestrian, w.id));
         }
         // One flipbook cycle covers a double step of 1.45 m.
-        let pose = if w.speed_mps < 0.05 { 0 } else { ((t * f64::from(w.speed_mps) / 1.45 + w.id as f64 * 0.37).fract() * WALK_POSES as f64) as usize };
-        let umbrella = npcs.0.npcs.get(w.id % 200).is_some_and(|a| a.umbrella_open) && !without_umbrella(w.look);
+        let pose = if w.speed_mps < 0.05 || w.injured == 2 { 0 } else { ((t * f64::from(w.speed_mps) / 1.45 + w.id as f64 * 0.37).fract() * WALK_POSES as f64) as usize };
+        let umbrella = npcs.0.npcs.get(w.id % 200).is_some_and(|a| a.umbrella_open) && !without_umbrella(w.look) && w.injured < 2;
         let yaw = (-w.dir[0]).atan2(w.dir[1]) as f32;
-        actors.frame.push((person_model(w.look as usize, pose, umbrella), Transform::from_xyz(p.x, y, p.y).with_rotation(Quat::from_rotation_y(yaw))));
+        let (y_off, tilt) = if w.fly_z > 0.05 || w.spin_rad > 0.05 {
+            (w.fly_z, Quat::from_rotation_x(-w.spin_rad) * Quat::from_rotation_z(w.spin_rad * 0.45))
+        } else if w.injured == 2 {
+            (0.16, Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))
+        } else if w.stumbled {
+            (0.0, Quat::from_rotation_x(-0.36))
+        } else if w.gawking {
+            (0.0, Quat::from_rotation_x(0.08))
+        } else {
+            (0.0, Quat::IDENTITY)
+        };
+        actors.frame.push((person_model(w.look as usize, pose, umbrella), Transform::from_xyz(p.x, y + y_off, p.y).with_rotation(Quat::from_rotation_y(yaw) * tilt)));
     }
+    ambient.crowd.gawk_at = gawk_spot;
 
     // Lines at bus stops and food counters change slowly: once per second is plenty.
     *queue_age_s += time.delta_secs();
@@ -682,14 +1037,65 @@ pub fn sync_actors(
         ambient.queues.clear();
         collect_queues(&store, ptf.translation, t, raining, &mut ambient.queues);
     }
-    for q in &ambient.queues {
-        let p = store.to_local(q.pos[0], q.pos[1]);
+    for (idx, q) in ambient.queues.iter().enumerate() {
+        let qid = QUEUE_ID_BASE + idx;
+        let recoil = ambient.queue_recoils.get(&qid).copied();
+        let (ox, oy) = recoil.map_or((0.0, 0.0), |(off, _)| (off[0], off[1]));
+        let p = store.to_local(q.pos[0] + f64::from(ox), q.pos[1] + f64::from(oy));
         let y = store.sample_elevation(p.x, p.y);
         if near(p.x, p.y, SOLID_RANGE_M) {
-            solid.push(mover(p, 0.0, [0.24, 0.24], y));
+            solid.push(mover(p, 0.0, [0.24, 0.24], y, MoverKind::Pedestrian, qid));
         }
         let model = if q.sits { sitting_model(q.look as usize) } else { person_model(q.look as usize, 0, raining && q.look % 7 < 5) };
-        actors.frame.push((model, Transform::from_xyz(p.x, y, p.y).with_rotation(Quat::from_rotation_y(q.yaw))));
+        let tilt = if recoil.is_some() { Quat::from_rotation_x(-0.32) } else { Quat::IDENTITY };
+        actors.frame.push((model, Transform::from_xyz(p.x, y, p.y).with_rotation(Quat::from_rotation_y(q.yaw) * tilt)));
+    }
+
+    // Process player vehicle fire countdown and explosion.
+    if ex.vehicle_burning_s > 0.0 && ctrl.active_vehicle.is_some() {
+        ex.vehicle_burning_s -= dt;
+        if ex.vehicle_burning_s <= 0.0 {
+            ex.vehicle_burning_s = 0.0;
+            ex.vehicle_hp = 1.0;
+            let blast_pos = body_position(&ptf, &ex);
+            let blast_world = store.to_world(blast_pos.x, blast_pos.z);
+            explosions.write(ExplosionEvent { at: blast_pos });
+            ambient.crowd.blast(blast_world, 15.0, 12.0);
+            traffic.0.blast(&graph.0, blast_world, 14.0);
+            ctrl.active_vehicle = None;
+            ex.current_speed_mps = 0.0;
+            ex.launch_vel = Vec3::new(-ex.yaw_rad.sin() * 6.5, 9.5, -ex.yaw_rad.cos() * 6.5);
+            ex.sway.impact(12.0);
+            ex.injury_daze_s = 2.6;
+            ex.shake_s = 0.72;
+            ex.shake_amp = 0.055;
+            toast.message = "車輛爆炸了！".to_string();
+            toast.timer_s = 2.4;
+        }
+    }
+
+    // Process AI vehicle explosions (chain reactions + blast nearby walkers & player).
+    for boom in traffic.0.take_explosions() {
+        let lp = store.to_local(boom[0], boom[1]);
+        let blast_pos = Vec3::new(lp.x, boom[2] as f32 + 0.8, lp.y);
+        explosions.write(ExplosionEvent { at: blast_pos });
+        ambient.crowd.blast([boom[0], boom[1]], 15.0, 12.0);
+        let dp = Vec2::new(ptf.translation.x - lp.x, ptf.translation.z - lp.y);
+        let d = dp.length();
+        if d < 65.0 {
+            let shake_k = (1.0 - d / 65.0).powi(2);
+            ex.shake_s = ex.shake_s.max(0.65 * shake_k + 0.15);
+            ex.shake_amp = ex.shake_amp.max(0.05 * shake_k);
+        }
+        if d < 14.0 && ctrl.riding.is_none() {
+            let falloff = (1.0 - d / 14.0).max(0.25);
+            let dir = if d > 0.1 { dp / d } else { Vec2::X };
+            ex.launch_vel = Vec3::new(dir.x * 11.0 * falloff, 8.5 * falloff, dir.y * 11.0 * falloff);
+            ex.sway.impact(10.0 * falloff);
+            ex.injury_daze_s = 2.2;
+            toast.message = "被爆炸衝擊波震飛了！".to_string();
+            toast.timer_s = 2.0;
+        }
     }
 
     if ctrl.riding.is_some() {
@@ -712,6 +1118,154 @@ pub fn sync_actors(
             ctrl.riding = None;
             ex.lean_roll_rad = 0.0;
             ex.settle = true;
+        }
+    }
+}
+
+/// React to player collisions with pedestrians or vehicles (knock-fly, damage, fire, explosions, HUD feedback).
+#[allow(clippy::too_many_arguments)]
+fn handle_player_impacts(
+    mut events: MessageReader<PlayerImpact>,
+    mut wall_events: MessageReader<WallImpact>,
+    mut ambient: ResMut<Ambient>,
+    graph: Res<LiveRoadGraph>,
+    mut traffic: ResMut<LiveTrafficSim>,
+    mut ctrl: ResMut<VehicleControlState>,
+    store: Res<WorldTileStore>,
+    mut explosions: MessageWriter<ExplosionEvent>,
+    mut player: Query<(&Transform, &mut PlayerExplorer)>,
+    mut toast: ResMut<InteractionToast>,
+    mut cooldown_s: Local<f32>,
+    time: Res<Time>,
+) {
+    *cooldown_s = (*cooldown_s - time.delta_secs()).max(0.0);
+    // Severe wall/pillar crashes deal realistic durability damage too.
+    for ev in wall_events.read() {
+        if let Some((ptf, mut ex)) = player.iter_mut().next() {
+            ex.shake_s = ex.shake_s.max(0.32);
+            ex.shake_amp = ex.shake_amp.max((ev.speed_mps / 24.0).clamp(0.015, 0.042));
+            ex.vehicle_hp = (ex.vehicle_hp - ((ev.speed_mps - 6.5) / 36.0).clamp(0.05, 0.34)).max(0.0);
+            if ex.vehicle_hp <= 0.0 {
+                let blast_pos = body_position(ptf, &ex);
+                let blast_world = store.to_world(blast_pos.x, blast_pos.z);
+                explosions.write(ExplosionEvent { at: blast_pos });
+                ambient.crowd.blast(blast_world, 15.0, 12.0);
+                traffic.0.blast(&graph.0, blast_world, 14.0);
+                ex.vehicle_hp = 1.0;
+                ex.vehicle_burning_s = 0.0;
+                ctrl.active_vehicle = None;
+                ex.current_speed_mps = 0.0;
+                ex.launch_vel = Vec3::new(-ex.yaw_rad.sin() * 6.5, 9.5, -ex.yaw_rad.cos() * 6.5);
+                ex.shake_s = 0.72;
+                ex.shake_amp = 0.055;
+                toast.message = "車輛爆炸了！".to_string();
+                toast.timer_s = 2.4;
+            } else if ex.vehicle_hp <= 0.25 && ex.vehicle_burning_s <= 0.0 {
+                ex.vehicle_burning_s = 5.5;
+                toast.message = "⚠ 車輛起火！快按 Tab 下車！".to_string();
+                toast.timer_s = 2.5;
+            } else if *cooldown_s <= 0.0 {
+                toast.message = "猛烈撞擊牆面！".to_string();
+                toast.timer_s = 1.6;
+                *cooldown_s = 0.6;
+            }
+        }
+    }
+    for ev in events.read() {
+        match ev.hit.kind {
+            MoverKind::Pedestrian => {
+                if ev.hit.id >= QUEUE_ID_BASE {
+                    ambient.queue_recoils.insert(ev.hit.id, ([ev.dir[0] * 1.4, ev.dir[1] * 1.4], 1.8));
+                } else {
+                    let knock_dir = [f64::from(ev.dir[0]), f64::from(ev.dir[1])];
+                    let impulse = if ev.in_vehicle {
+                        (f64::from(ev.speed_mps) * 0.95).clamp(4.0, 13.5)
+                    } else {
+                        (f64::from(ev.speed_mps) * 0.9).clamp(1.8, 4.2)
+                    };
+                    ambient.crowd.knock_walker(ev.hit.id, knock_dir, impulse);
+                }
+                if *cooldown_s <= 0.0 {
+                    toast.message = if ev.in_vehicle && ev.speed_mps > 3.5 {
+                        "撞飛路人！請注意交通安全".to_string()
+                    } else {
+                        "擦撞到行人".to_string()
+                    };
+                    toast.timer_s = 1.6;
+                    *cooldown_s = 0.6;
+                }
+            }
+            MoverKind::Vehicle | MoverKind::Train => {
+                if !ev.in_vehicle && ev.speed_mps > 3.2 {
+                    if let Some((_, mut ex)) = player.iter_mut().next() {
+                        ex.knockdown_s = 2.8;
+                        ex.blood_vignette_s = 3.2;
+                        ex.injury_daze_s = 2.6;
+                        ex.launch_vel = Vec3::new(ev.dir[0] * 5.8, 5.2, -ev.dir[1] * 5.8);
+                    }
+                }
+                if ev.hit.id >= PARKED_ID_BASE && ev.hit.id < QUEUE_ID_BASE {
+                    ambient.parked_alarms.insert(ev.hit.id, 4.0);
+                    if *cooldown_s <= 0.0 {
+                        toast.message = "觸發違停車防盜警報！".to_string();
+                        toast.timer_s = 1.8;
+                        *cooldown_s = 0.6;
+                    }
+                } else {
+                    traffic.0.hit_vehicle(&graph.0, ev.hit.id, ev.dir, ev.speed_mps);
+                    if *cooldown_s <= 0.0 && (ev.in_vehicle || ev.speed_mps > 2.0) {
+                        toast.message = if ev.speed_mps > 6.5 {
+                            "猛烈撞飛車輛！".to_string()
+                        } else if ev.speed_mps > 4.5 {
+                            "碰撞車輛！".to_string()
+                        } else {
+                            "擦撞車輛".to_string()
+                        };
+                        toast.timer_s = 1.6;
+                        *cooldown_s = 0.6;
+                    }
+                }
+                // Player vehicle damage, ignition, and explosion only on severe crashes (>= 7.5 m/s).
+                if ev.in_vehicle && ev.speed_mps >= 7.5 {
+                    if let Some((ptf, mut ex)) = player.iter_mut().next() {
+                        ex.shake_s = ex.shake_s.max(0.28);
+                        ex.shake_amp = ex.shake_amp.max((ev.speed_mps / 24.0).clamp(0.012, 0.036));
+                        ex.vehicle_hp = (ex.vehicle_hp - ((ev.speed_mps - 6.5) / 36.0).clamp(0.05, 0.34)).max(0.0);
+                        if ev.speed_mps > 10.5 {
+                            ex.launch_vel = Vec3::new(-ev.dir[0] * 4.5, 4.2, ev.dir[1] * 4.5);
+                        }
+                        if ev.speed_mps > 9.5
+                            && !ex.flat_tire
+                            && matches!(ctrl.active_vehicle, Some(VehicleKind::Scooter125cc | VehicleKind::SedanTaxi | VehicleKind::PrivateCar))
+                        {
+                            ex.flat_tire = true;
+                            toast.message = "🛞 撞擊爆胎！請減速並前往加油站修復（按 G）".to_string();
+                            toast.timer_s = 2.6;
+                        }
+                        if ex.vehicle_hp <= 0.0 {
+                            let blast_pos = body_position(ptf, &ex);
+                            let blast_world = store.to_world(blast_pos.x, blast_pos.z);
+                            explosions.write(ExplosionEvent { at: blast_pos });
+                            ambient.crowd.blast(blast_world, 15.0, 12.0);
+                            traffic.0.blast(&graph.0, blast_world, 14.0);
+                            ex.vehicle_hp = 1.0;
+                            ex.vehicle_burning_s = 0.0;
+                            ctrl.active_vehicle = None;
+                            ex.current_speed_mps = 0.0;
+                            ex.launch_vel = Vec3::new(-ex.yaw_rad.sin() * 6.5, 9.5, -ex.yaw_rad.cos() * 6.5);
+                            ex.injury_daze_s = 2.6;
+                            ex.shake_s = 0.72;
+                            ex.shake_amp = 0.055;
+                            toast.message = "車輛爆炸了！".to_string();
+                            toast.timer_s = 2.4;
+                        } else if ex.vehicle_hp <= 0.25 && ex.vehicle_burning_s <= 0.0 {
+                            ex.vehicle_burning_s = 5.5;
+                            toast.message = "⚠ 車輛起火！快按 Tab 下車！".to_string();
+                            toast.timer_s = 2.5;
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -826,6 +1380,7 @@ fn update_status_hud_throttled(
     traffic: Res<LiveTrafficSim>,
     transit: Res<LiveTransitSim>,
     ambient: Res<Ambient>,
+    (mut passport, mut toast): (ResMut<StampPassport>, ResMut<InteractionToast>),
     player: Query<(&Transform, &PlayerExplorer)>,
     (mut hud, nav): (ResMut<HudPanels>, Res<Navigator>),
 ) {
@@ -859,6 +1414,68 @@ fn update_status_hud_throttled(
     if let Some(text) = nav.describe([e, n], ex.yaw_rad) {
         extra.push_str(&format!("\n{text}"));
     }
+    let hour = ((ctrl.world_time_s / 3600.0) as u32) % 24;
+    let temp_c = match debug.weather_override.unwrap_or(ctrl.weather) {
+        WeatherState::Sunny => 23 + ((hour as f32 - 5.0) * 0.2).sin().max(0.0) as u32 * 7 + (hour.saturating_sub(8).min(5)),
+        WeatherState::AfternoonThunderstorm => 28,
+        WeatherState::PlumRain => 24,
+        WeatherState::Typhoon => 22,
+    };
+    if ctrl.riding.is_some() {
+    } else if let Some(fuel) = ctrl.active_vehicle.and_then(FuelSpec::of) {
+        let fuel_pct = (ex.fuel_level * 100.0).round() as u32;
+        let (kml, range_km) = (fuel.km_per_l, fuel.range_km(ex.fuel_level));
+        let odo_km = ex.odo_m / 1000.0;
+        extra.push_str(&format!("\n油量：{fuel_pct}% | ODO {odo_km:.1}km | {kml:.1}km/L | 剩餘 {range_km:.0}km | {temp_c}°C"));
+        if ctrl.active_vehicle == Some(VehicleKind::SedanTaxi) {
+            let st = match ex.taxi_status { 0 => "空車", 1 => "載客", _ => "停駛" };
+            let night = if !(6..23).contains(&hour) { "（夜間加成）" } else { "" };
+            extra.push_str(&format!("｜{st}{night}"));
+        }
+        if ex.flat_tire {
+            extra.push_str("｜⚠ 爆胎");
+        }
+        if ex.fuel_level < LOW_FUEL {
+            extra.push_str("｜油量過低！");
+        }
+        if nearest_service_station(&store, x, z).is_some() {
+            extra.push_str("\n⛽ 加油／換電站就在旁邊（按 G 加油換電與檢修｜按 = 洗車）");
+        }
+    } else if ctrl.active_vehicle == Some(VehicleKind::YouBike) {
+        let rpm = (ex.current_speed_mps.abs() * 14.0).round() as u32;
+        let secs = ex.youbike_ride_s as u32;
+        let fee = ((secs / 1800) + 1) * 10;
+        extra.push_str(&format!("\nYouBike：踩踏 {rpm} RPM | 租借 {:02}:{:02} | 扣款 NT${fee} | {temp_c}°C", secs / 60, secs % 60));
+    }
+    if ctrl.riding.is_none() && ctrl.active_vehicle.is_none() {
+        let near_taxi = ambient.vehicles.iter().any(|v| v.kind == VehicleKind::SedanTaxi && (v.position[0] - e).hypot(v.position[1] - n) < 12.0);
+        if near_taxi {
+            extra.push_str("\n🚕 計程車就在旁邊（按 T 招手搭乘）");
+        } else if let Some(item) = ex.held_consumable {
+            extra.push_str(if item == 0 { "\n手持：珍珠奶茶（按 5 飲用）" } else { "\n手持：便當（按 5 食用）" });
+        }
+    }
+    let near_cms = store.tiles_around(store.tile_of(x, z), 0).any(|t| {
+        let c = store.tile_corner(t.tile.tile_id);
+        t.detail.items.iter().any(|i| i.kind == ItemKind::CmsBoard && Vec2::new(c.x + i.pos[0] - x, c.z - i.pos[1] - z).length() < 95.0)
+    });
+    if near_cms {
+        let accident = ambient.vehicles.iter().any(|v| v.burning || v.exploded);
+        extra.push_str(if accident {
+            "\n📺 CMS：【國道即時資訊】前方事故請減速慢行"
+        } else {
+            "\n📺 CMS：【國道即時資訊】全線車流順暢・請保持安全車距"
+        });
+    }
+    if ctrl.active_vehicle.is_some() && ex.current_speed_mps.abs() < 0.5 {
+        let near_meter = store.tiles_around(store.tile_of(x, z), 0).any(|t| {
+            let c = store.tile_corner(t.tile.tile_id);
+            t.detail.items.iter().any(|i| i.kind == ItemKind::ParkingMeter && Vec2::new(c.x + i.pos[0] - x, c.z - i.pos[1] - z).length() < 10.0)
+        });
+        if near_meter {
+            extra.push_str("\n🅿 智慧停車柱計費中（收費員巡查中・每小時 40 元）");
+        }
+    }
     let vehicle = match (ctrl.riding, ctrl.active_vehicle) {
         (Some(Ride::Train { .. }), _) => "搭乘列車中",
         (Some(_), _) => "搭乘公車中",
@@ -880,10 +1497,67 @@ fn update_status_hud_throttled(
         DrivingMode::Arcade => "街機",
         DrivingMode::Simulation => "擬真",
     };
+    // Landmark stamp passport (集章護照): unlock stamp when approaching any landmark within 85 m.
+    let all_landmarks = tw_core::landmarks::all();
+    for (idx, lm) in all_landmarks.iter().enumerate() {
+        if !passport.visited.contains(&idx) && (lm.pos[0] - e).hypot(lm.pos[1] - n) < 85.0 {
+            passport.visited.insert(idx);
+            toast.message = format!("📜 集章護照解鎖：【{}】（{}/{}）", lm.name, passport.visited.len(), all_landmarks.len());
+            toast.timer_s = 3.0;
+        }
+    }
+    if !passport.visited.is_empty() {
+        extra.push_str(&format!("\n📜 集章護照：{}/{}", passport.visited.len(), all_landmarks.len()));
+    }
+    if ex.drone_mode {
+        extra.push_str("｜🛸 空拍機（Space 爬升 / Ctrl 下降 / F5 返回）");
+    } else if ex.boat_mode {
+        extra.push_str("｜🚤 快艇");
+    } else if ex.swimming {
+        extra.push_str("｜🏊 游泳中（按 U 啟動快艇）");
+    } else if ctrl.active_vehicle.is_none() && ex.crouch_toggle {
+        extra.push_str("｜蹲下");
+    }
+    if ctrl.active_vehicle.is_some() && ctrl.riding.is_none() {
+        extra.push_str(&format!("｜[{}]", ex.license_plate));
+        if ex.tandem_passenger && ctrl.active_vehicle == Some(VehicleKind::Scooter125cc) {
+            extra.push_str("｜雙載");
+        }
+        if ex.car_wash_s > 0.0 {
+            extra.push_str("｜🧼 洗車中");
+        }
+        if !ex.engine_on {
+            extra.push_str("｜熄火");
+        }
+        if ex.autopilot {
+            extra.push_str("｜自動駕駛");
+        } else if let Some(c) = ex.cruise_mps {
+            extra.push_str(&format!("｜定速 {:.0} km/h", c * 3.6));
+        }
+        if ex.fog_lights {
+            extra.push_str("｜霧燈");
+        }
+        if ex.helmet_on {
+            extra.push_str("｜安全帽");
+        }
+    }
+    let dash_header = if ex.dashcam_on {
+        let [lat, lon] = tw_core::world_region::world_region_to_latlon(e, n);
+        format!(
+            "● REC | 2026-12-28 {:02}:{:02}:{:02} | [{}] | {lat:.4},{lon:.4} | {:.0} km/h{road}\n",
+            (ctrl.world_time_s / 3600.0) as u32 % 24,
+            ((ctrl.world_time_s % 3600.0) / 60.0) as u32,
+            (ctrl.world_time_s % 60.0) as u32,
+            ex.license_plate,
+            ex.current_speed_mps.abs() * 3.6,
+        )
+    } else {
+        String::new()
+    };
     hud.set(
         HudSlot::Status,
         format!(
-            "{county}・{place}{road}\n{} | 海拔 {:.0}m | {:02}:{:02} | {weather} | {vehicle} {:.0} km/h（{mode}）\nN 全台旅行 | I 大地圖／導航 | J 小地圖 | Tab 載具 | B 上下車 | V 視角 | P 街拍 | O 畫質 | X 靜音 , . 音量 | F1 God Mode{extra}",
+            "{dash_header}{county}｜{place}{road}\n{} | 海拔 {:.0}m | {:02}:{:02} | {weather} | {vehicle} {:.0} km/h（{mode}）\nN 全台旅行 | I 大地圖／導航 | J 小地圖 | Tab 載具 | B 上下車 | V 視角 | P 街拍 | O 畫質 | X 靜音 , . 音量 | F1 God Mode{extra}",
             compass_label(ex.yaw_rad),
             ex.foot_y + ex.floor_offset_m,
             (ctrl.world_time_s / 3600.0) as u32,

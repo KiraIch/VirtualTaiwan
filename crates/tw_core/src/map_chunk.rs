@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::contracts::{BuildingUsage, ContractError, RoadClass, SCHEMA_VERSION_V1, TILE_SIZE_M};
+use crate::road_level::Joints;
 
 /// Tiles per edge of a region chunk (4096 m).
 pub const REGION_CHUNK_TILES: i32 = 16;
@@ -401,6 +402,7 @@ pub struct MapChunk {
     pub rails: Vec<MapRail>,
     pub buildings: Vec<MapBuilding>,
     pub pois: Vec<MapPoi>,
+    pub(crate) joints: Joints,
     tile_roads: Vec<Vec<u32>>,
     tile_rails: Vec<Vec<u32>>,
     tile_buildings: Vec<Vec<u32>>,
@@ -408,7 +410,8 @@ pub struct MapChunk {
 }
 
 /// Roads within this distance of a tile still shape its ground (see `world_tile`).
-pub const ROAD_INFLUENCE_M: f32 = 28.0;
+/// The baker lists every road within 40 m of a chunk, so tiles on both sides of a chunk border see the same ones.
+pub const ROAD_INFLUENCE_M: f32 = 40.0;
 
 fn decode_points(p: &[i32]) -> Vec<[f32; 2]> {
     let (mut x, mut y) = (0i32, 0i32);
@@ -466,6 +469,7 @@ impl MapChunk {
             rails: Vec::with_capacity(raw.rails.len()),
             buildings: Vec::with_capacity(raw.buildings.len()),
             pois: Vec::with_capacity(raw.pois.len()),
+            joints: Joints::default(),
             tile_roads: vec![Vec::new(); slots],
             tile_rails: vec![Vec::new(); slots],
             tile_buildings: vec![Vec::new(); slots],
@@ -486,6 +490,7 @@ impl MapChunk {
                 z: (!r.z.is_empty()).then(|| r.z.iter().map(|z| *z as f32 * 0.1).collect()),
             });
         }
+        out.joints = Joints::find(&out.roads);
         for r in &raw.rails {
             let pts = decode_points(&r.p);
             index_line(&mut out.tile_rails, tiles, &pts, ROAD_INFLUENCE_M, out.rails.len());
@@ -578,6 +583,64 @@ impl MapChunk {
         let cx = ((x / cell).floor() as i32).clamp(0, max) as usize;
         let cy = ((y / cell).floor() as i32).clamp(0, max) as usize;
         self.cover[cy * self.cover_res + cx]
+    }
+}
+
+/// The chunks around a tile. Roads shape the ground up to [`ROAD_INFLUENCE_M`] away, so a tile at the edge of a
+/// chunk also reads the terrain next door; with it, tiles on both sides of the border come out the same.
+#[derive(Debug, Default)]
+pub struct MapView<'a> {
+    region: Vec<&'a MapChunk>,
+    city: Vec<&'a MapChunk>,
+}
+
+impl<'a> MapView<'a> {
+    pub fn new(chunks: impl IntoIterator<Item = &'a MapChunk>) -> Self {
+        let mut out = Self::default();
+        for c in chunks {
+            match c.level {
+                ChunkLevel::Region => out.region.push(c),
+                ChunkLevel::City => out.city.push(c),
+            }
+        }
+        out
+    }
+
+    /// Chunks a tile depends on: its own and those of the tiles next to it.
+    pub fn needs(level: ChunkLevel, tid: [i32; 2]) -> impl Iterator<Item = [i32; 2]> {
+        let (lo, hi) = (level.chunk_of([tid[0] - 1, tid[1] - 1]), level.chunk_of([tid[0] + 1, tid[1] + 1]));
+        (lo[1]..=hi[1]).flat_map(move |y| (lo[0]..=hi[0]).map(move |x| [x, y]))
+    }
+
+    pub fn chunks(&self, level: ChunkLevel) -> impl Iterator<Item = &'a MapChunk> + '_ {
+        match level {
+            ChunkLevel::Region => &self.region,
+            ChunkLevel::City => &self.city,
+        }
+        .iter()
+        .copied()
+    }
+
+    pub fn chunk(&self, level: ChunkLevel, tid: [i32; 2]) -> Option<&'a MapChunk> {
+        self.chunks(level).find(|c| c.contains_tile(tid))
+    }
+
+    /// Best chunk for a point in the coordinates of tile `tid`, and the point in its coordinates.
+    fn at(&self, tid: [i32; 2], p: [f32; 2]) -> Option<(&'a MapChunk, [f32; 2])> {
+        let size = TILE_SIZE_M as f32;
+        let t = [0, 1].map(|k| tid[k] + (p[k] / size).floor() as i32);
+        let c = self.chunk(ChunkLevel::City, t).or_else(|| self.chunk(ChunkLevel::Region, t))?;
+        let n = c.level.tiles();
+        Some((c, [0, 1].map(|k| (tid[k] - c.chunk[k] * n) as f32 * size + p[k])))
+    }
+
+    /// Terrain height at a point in the coordinates of tile `tid`.
+    pub fn height(&self, tid: [i32; 2], p: [f32; 2]) -> Option<f32> {
+        self.at(tid, p).map(|(c, q)| c.height_local(q[0], q[1]))
+    }
+
+    pub fn cover(&self, tid: [i32; 2], p: [f32; 2]) -> Option<Cover> {
+        self.at(tid, p).map(|(c, q)| c.cover_local(q[0], q[1]))
     }
 }
 

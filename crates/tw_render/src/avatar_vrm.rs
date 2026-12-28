@@ -31,7 +31,7 @@ impl Plugin for AvatarVrmPlugin {
 fn show_avatar(view: Res<CameraViewMode>, xr: Res<XrRigAbstraction>, ctrl: Res<VehicleControlState>, player: Query<(&Transform, &PlayerExplorer)>, signals: Res<PlayerSignals>, mut actors: ResMut<Actors>) {
     let Some((tf, ex)) = player.iter().next() else { return };
     // Pressed against a wall the camera sits inside the head: hide the body then.
-    if *view != CameraViewMode::ThirdPerson || ctrl.riding.is_some() || ex.follow_m < 0.8 {
+    if *view != CameraViewMode::ThirdPerson || ctrl.riding.is_some() || ex.follow_m < 0.8 || ex.drone_mode {
         return;
     }
     let forward = Vec3::new(-ex.yaw_rad.sin(), 0.0, -ex.yaw_rad.cos());
@@ -40,7 +40,7 @@ fn show_avatar(view: Res<CameraViewMode>, xr: Res<XrRigAbstraction>, ctrl: Res<V
             let pose = (ex.walk_bob_phase / std::f32::consts::TAU * WALK_POSES as f32) as usize;
             actors.avatar.unwrap_or_else(|| person_model(0, pose, false))
         }
-        Some(k) => vehicle_model(k, 0),
+        Some(k) => vehicle_model(k, ex.paint_idx as usize),
     };
     let foot = Vec3::new(tf.translation.x, ex.foot_y + ex.floor_offset_m, tf.translation.z);
     // On foot the body turns towards the way it walks; vehicles rock on their springs.
@@ -53,6 +53,10 @@ fn show_avatar(view: Res<CameraViewMode>, xr: Res<XrRigAbstraction>, ctrl: Res<V
         return;
     };
     actors.push_rolling(model, at, wheel_tag(signals.rolled_m, signals.steer * 0.5));
+    if kind == tw_core::traffic_ai::VehicleKind::Scooter125cc && ex.tandem_passenger {
+        let pass_at = Transform::from_translation(at.translation - forward * 0.48 + Vec3::Y * 0.14).with_rotation(rotation);
+        actors.frame.push((crate::actors::sitting_model(3), pass_at));
+    }
     if let Some(right) = signals.lit() {
         actors.frame.push((turn_model(kind, right), at));
     }

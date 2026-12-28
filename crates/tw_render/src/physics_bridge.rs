@@ -44,6 +44,8 @@ pub struct PhysicsProp {
     pub height_m: f32,
     /// Rotation of the building; the transform of the object includes it.
     pub turn: Quat,
+    /// Physical mass in kilograms (drives throw impulse and landing sound).
+    pub mass_kg: f32,
 }
 
 impl PhysicsProp {
@@ -603,6 +605,7 @@ fn open_near_interiors(
                                 is_lit: None,
                                 height_m: door.height_m,
                                 turn: tf.rotation,
+                                mass_kg: 18.0,
                             },
                         ))
                         .id();
@@ -634,6 +637,7 @@ fn open_near_interiors(
                             is_lit: prop.is_lit,
                             height_m: h,
                             turn: tf.rotation,
+                            mass_kg: mass_of(&prop.asset_id),
                         },
                     ));
                     let mesh = interiors.object_meshes.entry(prop.asset_id.clone()).or_insert_with(|| {
@@ -697,11 +701,12 @@ fn swing_doors(time: Res<Time>, mut doors: Query<(&PhysicsProp, &mut DoorSwing, 
     }
 }
 
-/// A loose object hit the ground: where, and how hard (0..=1).
+/// A loose object hit the ground: where, how hard (0..=1), and its mass in kg.
 #[derive(Debug, Message)]
 pub struct Landed {
     pub at: Vec3,
     pub force: f32,
+    pub mass_kg: f32,
 }
 
 /// Force of an impact between two vertical speeds, if there was one.
@@ -716,7 +721,7 @@ fn notice_landings(props: Query<(Entity, &GlobalTransform, &Velocity, &RigidBody
         }
         let now = v.linear.y;
         if let Some(force) = falling.remove(&e).and_then(|before| impact(before, now)) {
-            landed.write(Landed { at: at.translation() - Vec3::Y * (prop.height_m * 0.5), force });
+            landed.write(Landed { at: at.translation() - Vec3::Y * (prop.height_m * 0.5), force, mass_kg: prop.mass_kg });
         }
         if now < -1.0 {
             falling.insert(e, now);
@@ -728,16 +733,27 @@ fn notice_landings(props: Query<(Entity, &GlobalTransform, &Velocity, &RigidBody
     }
 }
 
+/// Physical mass (kg) of loose interior props.
+fn mass_of(asset_id: &str) -> f32 {
+    match asset_id {
+        "tw_boba_cup" => 0.55,
+        "tw_bento_box" => 0.45,
+        "tw_plastic_stool" => 1.3,
+        "tw_desk_lamp" => 1.6,
+        _ => 9.0,
+    }
+}
+
 /// Mass, bounce and grip of loose objects by what they are made of.
 fn weight_of(asset_id: &str) -> (ColliderMassProperties, Restitution, Friction) {
-    let (kg, bounce, grip) = match asset_id {
-        "tw_boba_cup" => (0.55, 0.12, 0.6),
-        "tw_bento_box" => (0.45, 0.05, 0.7),
-        "tw_plastic_stool" => (1.3, 0.42, 0.4),
-        "tw_desk_lamp" => (1.6, 0.1, 0.6),
-        _ => (9.0, 0.05, 0.8),
+    let (bounce, grip) = match asset_id {
+        "tw_boba_cup" => (0.12, 0.6),
+        "tw_bento_box" => (0.05, 0.7),
+        "tw_plastic_stool" => (0.42, 0.4),
+        "tw_desk_lamp" => (0.1, 0.6),
+        _ => (0.05, 0.8),
     };
-    (ColliderMassProperties::Mass(kg), Restitution::coefficient(bounce), Friction::coefficient(grip))
+    (ColliderMassProperties::Mass(mass_of(asset_id)), Restitution::coefficient(bounce), Friction::coefficient(grip))
 }
 
 /// Height of the seat above the floor.
@@ -915,8 +931,11 @@ fn sleep_distant_rigidbodies(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_prop_grab_throw_interact(
+    time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    store: Res<WorldTileStore>,
     mut grab: ResMut<GrabState>,
     mut deltas: ResMut<ActiveDeltaStore>,
     mut toast: ResMut<InteractionToast>,
@@ -930,12 +949,45 @@ fn handle_prop_grab_throw_interact(
     let forward = player_tf.forward().as_vec3();
     let body = body_position(player_tf, ex);
 
+    // Automatic sliding/opening doors for convenience stores when the player approaches on foot.
+    let near_cvs_building = store.tiles_around(store.tile_of(body.x, body.z), 0).any(|t| {
+        let c = store.tile_corner(t.tile.tile_id);
+        t.tile.buildings.iter().zip(&t.detail.buildings).any(|(b, ex_b)| {
+            ex_b.shops.iter().any(|s| s.kind == tw_core::map_chunk::ShopKind::Convenience)
+                && !b.footprint.is_empty()
+                && {
+                    let n = b.footprint.len() as f64;
+                    let cx = b.footprint.iter().map(|p| p[0]).sum::<f64>() / n;
+                    let cy = b.footprint.iter().map(|p| p[1]).sum::<f64>() / n;
+                    Vec2::new(c.x + cx as f32 - body.x, c.z - cy as f32 - body.z).length() < 16.0
+                }
+        })
+    });
+    if near_cvs_building {
+        for (_e, _tf, gtf, _vel, mut prop) in &mut props_q {
+            if prop.is_open.is_none() || !prop.object_uid.contains("door") {
+                continue;
+            }
+            let d = gtf.translation().distance(body);
+            if d < 3.2 && prop.is_open == Some(false) {
+                prop.is_open = Some(true);
+                toast.message = "🚪 便利商店自動門開啟（按 T 結帳買飲料／便當）".to_string();
+                toast.timer_s = 2.0;
+            } else if d > 5.5 && prop.is_open == Some(true) {
+                prop.is_open = Some(false);
+            }
+        }
+    }
+
     // Update held object position in front of camera
     if let Some(held) = grab.held_entity {
         if let Ok((_e, mut tf, gtf, mut vel, prop)) = props_q.get_mut(held) {
             if keys.just_pressed(KeyCode::KeyG) {
-                // Throw held prop forward
-                vel.linear = forward * 9.5 + Vec3::Y * 2.5;
+                // Mass-aware throw carrying player momentum and natural tumble spin.
+                let throw_speed = (10.5 / prop.mass_kg.max(0.4).powf(0.28)).clamp(4.5, 11.5);
+                let walk_vel = Vec3::new(ex.walk_mps[0], 0.0, ex.walk_mps[1]);
+                vel.linear = forward * throw_speed + Vec3::Y * 2.5 + walk_vel;
+                vel.angular = player_tf.right().as_vec3() * 4.5 + Vec3::Y * 1.8;
                 record_prop_delta(&mut deltas.0, &prop, &tf);
                 grab.held_entity = None;
                 toast.message = "已丟擲物品（已記錄差異存檔）".to_string();
@@ -950,10 +1002,13 @@ fn handle_prop_grab_throw_interact(
                 toast.timer_s = 1.8;
                 return;
             }
-            // Props are children of the interior root: convert the world position into its space.
+            // Props are children of the interior root: smoothly track target point in its space.
             let root = gtf.affine() * tf.compute_affine().inverse();
-            tf.translation = root.inverse().transform_point3(body + forward * 1.8);
+            let target = root.inverse().transform_point3(body + forward * 1.65 - Vec3::Y * 0.12);
+            let k = (18.0 * time.delta_secs()).min(1.0);
+            tf.translation = tf.translation.lerp(target, k);
             vel.linear = Vec3::ZERO;
+            vel.angular = Vec3::ZERO;
         } else {
             grab.held_entity = None;
         }
@@ -1226,6 +1281,7 @@ mod tests {
                     is_lit: None,
                     height_m,
                     turn: root.rotation,
+                    mass_kg: 1.0,
                 };
                 record_prop_delta(&mut store, &prop, &in_building(&root, Transform::from_translation(body_center(base, height_m))).0);
             }

@@ -63,6 +63,38 @@ pub enum ItemKind {
     Boat,
     /// Basketball court; `dir` runs along it.
     Court,
+    /// Freeway eTag ETC gantry anchored on the outer shoulder.
+    EtagGantry,
+    /// Variable LED traffic message board (CMS) on motorways.
+    CmsBoard,
+    /// 100 m green-and-white freeway kilometre marker post.
+    KmPost,
+    /// Yellow/black water-filled crash attenuator barrels at ramp gores.
+    CrashBarrel,
+    /// Yellow/black tunnel clearance height-limit portal bar (4.2 m).
+    HeightBar,
+    /// Warm sodium-vapor wall lamp inside tunnels.
+    TunnelLamp,
+    /// Green illuminated tunnel SOS phone / exit cabinet.
+    EmergencyBox,
+    /// Freeway on-ramp metering traffic signal pole.
+    RampMeter,
+    /// Speed camera enforcement pole with warning plate.
+    SpeedCam,
+    /// Temporary steel trench cover plate laid flush on urban roads.
+    SteelPlate,
+    /// Roadside gas station island with twin dispensers, canopy, and price pylon.
+    FuelPump,
+    /// Gogoro-style GoStation scooter battery swap cabinet.
+    BatterySwap,
+    /// Green illuminated tunnel emergency parking bay marker.
+    EmergencyBay,
+    /// Smart solar-powered roadside parking meter pillar.
+    ParkingMeter,
+    /// Yellow/black rubber speed bump across local lanes.
+    SpeedBump,
+    /// Recessed asphalt pothole patch on older local streets.
+    Pothole,
 }
 
 impl ItemKind {
@@ -210,11 +242,20 @@ pub(crate) fn generic_shop(usage: BuildingUsage, rng: &mut SplitMix64) -> crate:
     }
 }
 
+struct RoadFootprint {
+    pts: Vec<[f32; 2]>,
+    z: Option<Vec<f32>>,
+    half: f32,
+    structure: RoadStructure,
+}
+
 struct Placer<'a> {
     /// Night markets near the tile: center in tile coordinates and radius.
     markets: Vec<[f32; 3]>,
     tile: &'a TileV1,
     detail: &'a TileDetail,
+    /// Unclipped nearby roads from the chunk so wide roads just outside `[0, 256]` are still respected.
+    nearby_roads: Vec<RoadFootprint>,
     free: Occupancy,
     items: Vec<StreetItem>,
 }
@@ -222,7 +263,14 @@ struct Placer<'a> {
 impl Placer<'_> {
     /// Place at ground level if the point is inside the tile, dry and off every carriageway.
     fn try_place(&mut self, kind: ItemKind, x: f32, y: f32, dir: [f32; 2], variant: u8) -> bool {
-        if !(0.5..SIZE - 0.5).contains(&x) || !(0.5..SIZE - 0.5).contains(&y) || self.on_road(x, y, 0.25) {
+        let margin = if kind.is_plant() {
+            0.85
+        } else if matches!(kind, ItemKind::StreetLamp | ItemKind::UtilityPole | ItemKind::TrafficSignal) {
+            0.55
+        } else {
+            0.35
+        };
+        if !(0.5..SIZE - 0.5).contains(&x) || !(0.5..SIZE - 0.5).contains(&y) || self.on_road(x, y, margin) {
             return false;
         }
         let z = self.detail.ground.height(x, y);
@@ -239,16 +287,71 @@ impl Placer<'_> {
     }
 
     fn on_road(&self, x: f32, y: f32, margin: f32) -> bool {
-        self.tile.roads.iter().zip(&self.detail.roads).any(|(road, ex)| {
-            ex.structure == RoadStructure::Ground
-                && road.centerline.windows(2).any(|w| {
-                    point_segment(
-                        [x, y],
-                        [w[0][0] as f32, w[0][1] as f32],
-                        [w[1][0] as f32, w[1][1] as f32],
-                    )
-                    .0 < road.width_m * 0.5 + margin
-                })
+        let ground_z = self.detail.ground.height(x, y);
+        let hits_tile = self.tile.roads.iter().zip(&self.detail.roads).any(|(road, ex)| {
+            if ex.structure == RoadStructure::Tunnel {
+                return false;
+            }
+            ex.profile.windows(2).any(|w| {
+                let (d, t) = point_segment([x, y], [w[0][0], w[0][1]], [w[1][0], w[1][1]]);
+                if d >= road.width_m * 0.5 + margin {
+                    return false;
+                }
+                if ex.structure == RoadStructure::Ground {
+                    true
+                } else {
+                    // Reject low bridge ramps and approaches (< 5 m clearance above ground).
+                    let deck_z = w[0][2] + (w[1][2] - w[0][2]) * t;
+                    deck_z - ground_z < 5.0
+                }
+            })
+        });
+        if hits_tile {
+            return true;
+        }
+        let hits_nearby = self.nearby_roads.iter().any(|r| {
+            if r.structure == RoadStructure::Tunnel {
+                return false;
+            }
+            r.pts.windows(2).enumerate().any(|(idx, w)| {
+                let (d, t) = point_segment([x, y], w[0], w[1]);
+                if d >= r.half + margin {
+                    return false;
+                }
+                if r.structure == RoadStructure::Ground {
+                    true
+                } else if let Some(zs) = &r.z {
+                    let deck_z = zs[idx] + (zs[idx + 1] - zs[idx]) * t;
+                    deck_z - ground_z < 5.0
+                } else {
+                    true
+                }
+            })
+        });
+        if hits_nearby {
+            return true;
+        }
+        // Keep junction plates clear of poles and trees.
+        self.detail.junctions.iter().any(|j| {
+            let jr = j.arms.iter().map(|a| a.half_width).fold(0.0f32, f32::max);
+            (j.pos[0] - x).hypot(j.pos[1] - y) < jr + margin * 0.6
+        })
+    }
+
+    /// True if `(x, y, z)` lands on any other carriageway at a similar elevation (used for `HighwayLamp`).
+    fn on_road_at_height(&self, x: f32, y: f32, z: f32, margin: f32, skip_idx: usize) -> bool {
+        self.tile.roads.iter().zip(&self.detail.roads).enumerate().any(|(ri, (road, ex))| {
+            if ri == skip_idx || ex.structure == RoadStructure::Tunnel {
+                return false;
+            }
+            ex.profile.windows(2).any(|w| {
+                let (d, t) = point_segment([x, y], [w[0][0], w[0][1]], [w[1][0], w[1][1]]);
+                if d >= road.width_m * 0.5 + margin {
+                    return false;
+                }
+                let other_z = w[0][2] + (w[1][2] - w[0][2]) * t;
+                (other_z - z).abs() < 5.0
+            })
         })
     }
 
@@ -288,10 +391,26 @@ pub(crate) fn furnish(tile: &mut TileV1, detail: &mut TileDetail, src: &MapChunk
         .filter(|(c, r)| (0..2).all(|k| c[k] > corner[k] - r && c[k] < corner[k] + TILE_SIZE_M + r))
         .map(|(c, r)| [(c[0] - corner[0]) as f32, (c[1] - corner[1]) as f32, r as f32])
         .collect();
+    let nearby_roads = src
+        .roads_near_tile(tile.tile_id)
+        .map(|(_, r)| RoadFootprint {
+            pts: r.pts.iter().map(|p| [p[0] - off[0], p[1] - off[1]]).collect(),
+            z: r.z.clone(),
+            half: r.width_m * 0.5,
+            structure: if r.is_tunnel() {
+                RoadStructure::Tunnel
+            } else if r.is_bridge() {
+                RoadStructure::Bridge
+            } else {
+                RoadStructure::Ground
+            },
+        })
+        .collect();
     let mut p = Placer {
         markets,
         tile,
         detail,
+        nearby_roads,
         free,
         items: Vec::with_capacity(256),
     };
@@ -299,6 +418,7 @@ pub(crate) fn furnish(tile: &mut TileV1, detail: &mut TileDetail, src: &MapChunk
     junction_furniture(&mut p, &mut signs);
     mapped_features(&mut p, &mut signs, src, off);
     temple_courts(&mut p);
+    fuel_and_swap_stations(&mut p);
     night_market(&mut p);
     roadside(&mut p, &mut signs, &mut rng);
     benches(&mut p);
@@ -362,10 +482,10 @@ fn junction_furniture(p: &mut Placer, signs: &mut Vec<SignText>) {
                         en: n.1.cloned(),
                         route: None,
                         shop: None,
-                        pos: [x, y, z + 3.0 + i as f32 * 0.5],
+                        pos: [x, y, z + 3.2 + i as f32 * 0.62],
                         // The blade lies along its street, so its face is perpendicular to it.
                         dir: [-n.2[1], n.2[0]],
-                        size: [1.9, 0.44],
+                        size: [2.4, 0.56],
                     });
                 }
             }
@@ -445,10 +565,7 @@ fn mapped_features(p: &mut Placer, signs: &mut Vec<SignText>, src: &MapChunk, of
 
 fn roadside(p: &mut Placer, signs: &mut Vec<SignText>, rng: &mut SplitMix64) {
     let (tile, detail) = (p.tile, p.detail);
-    for (road, ex) in tile.roads.iter().zip(&detail.roads) {
-        if ex.structure == RoadStructure::Tunnel {
-            continue;
-        }
+    for (ri, (road, ex)) in tile.roads.iter().zip(&detail.roads).enumerate() {
         let half = road.width_m * 0.5;
         let motorway = road.road_class == RoadClass::Motorway;
         let total: f32 = ex
@@ -456,6 +573,35 @@ fn roadside(p: &mut Placer, signs: &mut Vec<SignText>, rng: &mut SplitMix64) {
             .windows(2)
             .map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt())
             .sum();
+        if ex.structure == RoadStructure::Tunnel {
+            if total > 16.0 {
+                if let Some((pt, dir)) = along(&ex.profile, 4.0) {
+                    let n = [-dir[1], dir[0]];
+                    let (lx, ly) = (pt[0] + n[0] * (half + 0.45), pt[1] + n[1] * (half + 0.45));
+                    if (0.5..SIZE - 0.5).contains(&lx) && (0.5..SIZE - 0.5).contains(&ly) {
+                        p.items.push(StreetItem { kind: ItemKind::HeightBar, pos: [lx, ly, pt[2]], dir: [-n[0], -n[1]], variant: 0 });
+                    }
+                }
+                let mut ts = 12.0;
+                while ts < total - 4.0 {
+                    if let Some((pt, dir)) = along(&ex.profile, ts) {
+                        let n = [-dir[1], dir[0]];
+                        let (lx, ly) = (pt[0] + n[0] * (half + 0.35), pt[1] + n[1] * (half + 0.35));
+                        if (0.5..SIZE - 0.5).contains(&lx) && (0.5..SIZE - 0.5).contains(&ly) {
+                            p.items.push(StreetItem { kind: ItemKind::TunnelLamp, pos: [lx, ly, pt[2]], dir: [-n[0], -n[1]], variant: 0 });
+                            if ((ts / 24.0) as usize).is_multiple_of(3) {
+                                p.items.push(StreetItem { kind: ItemKind::EmergencyBox, pos: [lx, ly, pt[2]], dir: [-n[0], -n[1]], variant: 0 });
+                            }
+                            if ((ts / 24.0) as usize).is_multiple_of(5) {
+                                p.items.push(StreetItem { kind: ItemKind::EmergencyBay, pos: [lx, ly, pt[2]], dir: [-n[0], -n[1]], variant: 0 });
+                            }
+                        }
+                    }
+                    ts += 24.0;
+                }
+            }
+            continue;
+        }
 
         // Overhead direction sign on longer through roads.
         if !ex.is_link && total > 60.0 && (motorway || (ex.route.is_some() && road.width_m > 13.0)) {
@@ -474,9 +620,9 @@ fn roadside(p: &mut Placer, signs: &mut Vec<SignText>, rng: &mut SplitMix64) {
                         en: ex.name_en.clone(),
                         route: ex.route.clone(),
                         shop: None,
-                        pos: [pt[0], pt[1], pt[2] + 6.6],
+                        pos: [pt[0], pt[1], pt[2] + 6.9],
                         dir: [-dir[0], -dir[1]],
-                        size: [(road.width_m * 0.55).clamp(5.0, 9.0), 2.6],
+                        size: [(road.width_m * 0.68).clamp(6.2, 10.5), 3.1],
                     });
                 }
             }
@@ -487,20 +633,96 @@ fn roadside(p: &mut Placer, signs: &mut Vec<SignText>, rng: &mut SplitMix64) {
                 while s < total {
                     if let Some((pt, dir)) = along(&ex.profile, s) {
                         let n = [-dir[1], dir[0]];
-                        p.items.push(StreetItem {
-                            kind: ItemKind::HighwayLamp,
-                            pos: [pt[0] + n[0] * (half + 0.1), pt[1] + n[1] * (half + 0.1), pt[2]],
-                            dir: [-n[0], -n[1]],
-                            variant: 0,
-                        });
+                        let (lx, ly) = (pt[0] + n[0] * (half + 0.35), pt[1] + n[1] * (half + 0.35));
+                        if (0.5..SIZE - 0.5).contains(&lx)
+                            && (0.5..SIZE - 0.5).contains(&ly)
+                            && !p.on_road_at_height(lx, ly, pt[2], 0.5, ri)
+                        {
+                            p.items.push(StreetItem {
+                                kind: ItemKind::HighwayLamp,
+                                pos: [lx, ly, pt[2]],
+                                dir: [-n[0], -n[1]],
+                                variant: 0,
+                            });
+                        }
                     }
                     s += 45.0;
+                }
+            }
+            // Freeway shoulder infrastructure: 100 m km posts, eTag gantries, CMS boards, and ramp crash barrels.
+            if motorway && !ex.is_link {
+                let mut km = 50.0;
+                while km < total {
+                    if let Some((pt, dir)) = along(&ex.profile, km) {
+                        let n = [-dir[1], dir[0]];
+                        let (kx, ky) = (pt[0] + n[0] * (half + 0.45), pt[1] + n[1] * (half + 0.45));
+                        if (0.5..SIZE - 0.5).contains(&kx) && (0.5..SIZE - 0.5).contains(&ky) && !p.on_road_at_height(kx, ky, pt[2], 0.4, ri) {
+                            p.items.push(StreetItem { kind: ItemKind::KmPost, pos: [kx, ky, pt[2]], dir: [-dir[0], -dir[1]], variant: (km / 100.0) as u8 });
+                        }
+                    }
+                    km += 100.0;
+                }
+                let hash = (tile.tile_id[0] + tile.tile_id[1] * 5).rem_euclid(11);
+                if total > 70.0 && (hash == 2 || hash == 7) {
+                    if let Some((pt, dir)) = along(&ex.profile, total * 0.35) {
+                        let n = [-dir[1], dir[0]];
+                        let (gx, gy) = (pt[0] + n[0] * (half + 0.55), pt[1] + n[1] * (half + 0.55));
+                        if (0.5..SIZE - 0.5).contains(&gx) && (0.5..SIZE - 0.5).contains(&gy) && !p.on_road_at_height(gx, gy, pt[2], 0.45, ri) {
+                            let kind = if hash == 2 { ItemKind::EtagGantry } else { ItemKind::CmsBoard };
+                            p.items.push(StreetItem { kind, pos: [gx, gy, pt[2]], dir: [-n[0], -n[1]], variant: 0 });
+                        }
+                    }
+                }
+                if total > 80.0 && (tile.tile_id[0] * 3 + tile.tile_id[1]).rem_euclid(13) == 3 {
+                    if let Some((pt, dir)) = along(&ex.profile, total * 0.72) {
+                        let n = [-dir[1], dir[0]];
+                        let (sx, sy) = (pt[0] + n[0] * (half + 0.6), pt[1] + n[1] * (half + 0.6));
+                        if (0.5..SIZE - 0.5).contains(&sx) && (0.5..SIZE - 0.5).contains(&sy) && !p.on_road_at_height(sx, sy, pt[2], 0.4, ri) {
+                            p.items.push(StreetItem { kind: ItemKind::SpeedCam, pos: [sx, sy, pt[2]], dir: [-dir[0], -dir[1]], variant: 0 });
+                        }
+                    }
+                }
+            } else if motorway && ex.is_link && total > 24.0 {
+                if let Some((pt, dir)) = along(&ex.profile, 8.0) {
+                    let n = [-dir[1], dir[0]];
+                    let (bx, by) = (pt[0] + n[0] * (half + 0.55), pt[1] + n[1] * (half + 0.55));
+                    if (0.5..SIZE - 0.5).contains(&bx) && (0.5..SIZE - 0.5).contains(&by) && !p.on_road_at_height(bx, by, pt[2], 0.4, ri) {
+                        p.items.push(StreetItem { kind: ItemKind::CrashBarrel, pos: [bx, by, pt[2]], dir: [-dir[0], -dir[1]], variant: 0 });
+                    }
+                }
+                if let Some((pt, dir)) = along(&ex.profile, total * 0.65) {
+                    let n = [-dir[1], dir[0]];
+                    let (mx, my) = (pt[0] + n[0] * (half + 0.55), pt[1] + n[1] * (half + 0.55));
+                    if (0.5..SIZE - 0.5).contains(&mx) && (0.5..SIZE - 0.5).contains(&my) && !p.on_road_at_height(mx, my, pt[2], 0.4, ri) {
+                        p.items.push(StreetItem { kind: ItemKind::RampMeter, pos: [mx, my, pt[2]], dir: [-dir[0], -dir[1]], variant: 0 });
+                    }
                 }
             }
             continue;
         }
 
+        // Occasional flush steel utility trench cover plates on narrow local lanes.
+        if matches!(road.road_class, RoadClass::Residential | RoadClass::Service) && total > 36.0 && (ri + tile.tile_id[0] as usize).is_multiple_of(9) {
+            if let Some((pt, dir)) = along(&ex.profile, total * 0.52) {
+                if (1.0..SIZE - 1.0).contains(&pt[0]) && (1.0..SIZE - 1.0).contains(&pt[1]) {
+                    p.items.push(StreetItem { kind: ItemKind::SteelPlate, pos: [pt[0], pt[1], pt[2]], dir: [-dir[0], -dir[1]], variant: 0 });
+                }
+            }
+        }
+
         let sidewalk = has_sidewalk(road.road_class);
+        if !sidewalk && road.road_class == RoadClass::Residential && total > 35.0 {
+            let h = (road.id.len() as u32).wrapping_mul(17).wrapping_add(tile.tile_id[0] as u32);
+            if h.is_multiple_of(5) {
+                if let Some((pt, dir)) = along(&ex.profile, total * 0.45) {
+                    p.items.push(StreetItem { kind: ItemKind::SpeedBump, pos: [pt[0], pt[1], pt[2]], dir: [-dir[0], -dir[1]], variant: 0 });
+                }
+            } else if h.is_multiple_of(7) {
+                if let Some((pt, dir)) = along(&ex.profile, total * 0.62) {
+                    p.items.push(StreetItem { kind: ItemKind::Pothole, pos: [pt[0], pt[1], pt[2]], dir: [-dir[0], -dir[1]], variant: 0 });
+                }
+            }
+        }
         let built = |d: &TileDetail, x: f32, y: f32| d.ground.cover_at(x, y).is_built_up();
         // Street lamps alternate sides; lanes get utility poles instead, all on one side to carry their wires.
         let mut s = 8.0 + rng.next_f32() * 10.0;
@@ -578,7 +800,13 @@ fn roadside(p: &mut Placer, signs: &mut Vec<SignText>, rng: &mut SplitMix64) {
                     } else if roll < 0.75 && !sidewalk && road.width_m >= 6.0 {
                         let (x, y) = (pt[0] + n[0] * (half + 1.15), pt[1] + n[1] * (half + 1.15));
                         if !p.in_building(x, y) && !p.near(ItemKind::UtilityPole, x, y, 3.4) {
-                            p.try_place(ItemKind::ParkedCar, x, y, dir, (rng.next_u64() & 255) as u8);
+                            let var = (rng.next_u64() & 255) as u8;
+                            if p.try_place(ItemKind::ParkedCar, x, y, dir, var) && var.is_multiple_of(3) {
+                                let (mx, my) = (pt[0] + n[0] * (half + 1.95) + dir[0] * 2.4, pt[1] + n[1] * (half + 1.95) + dir[1] * 2.4);
+                                if !p.in_building(mx, my) && !p.on_road(mx, my, 0.2) {
+                                    p.try_place(ItemKind::ParkingMeter, mx, my, [-n[0], -n[1]], var);
+                                }
+                            }
                         }
                     } else {
                         const SMALL: [ItemKind; 8] = [
@@ -623,6 +851,96 @@ fn temple_courts(p: &mut Placer) {
             let (x, y) = (mid[0] + out[0] * d, mid[1] + out[1] * d);
             if !p.in_building(x, y) && p.try_place(ItemKind::TempleCourt, x, y, out, ((k * 37) & 255) as u8) {
                 break;
+            }
+        }
+    }
+}
+
+/// Gas stations in front of `Fuel` premises (plus sparse arterial stations) and GoStation cabinets near convenience stores.
+fn fuel_and_swap_stations(p: &mut Placer) {
+    let (tile, detail) = (p.tile, p.detail);
+    let mut fuel_placed = 0usize;
+    let mut swap_placed = 0usize;
+    for (k, ex) in detail.buildings.iter().enumerate() {
+        if ex.shops.iter().any(|s| s.kind == ShopKind::Fuel) {
+            if let Some((mid, out, _)) = front_of(tile, detail, k) {
+                for d in [5.5, 4.0] {
+                    let (x, y) = (mid[0] + out[0] * d, mid[1] + out[1] * d);
+                    if !p.in_building(x, y)
+                        && !p.on_road(x, y, 0.5)
+                        && p.try_place(ItemKind::FuelPump, x, y, out, ((k * 41) & 255) as u8)
+                    {
+                        fuel_placed += 1;
+                        break;
+                    }
+                }
+            }
+        }
+        if swap_placed < 3 && ex.shops.iter().any(|s| s.kind == ShopKind::Convenience) {
+            if let Some((mid, out, _)) = front_of(tile, detail, k) {
+                for d in [2.6, 1.8] {
+                    let (x, y) = (mid[0] + out[0] * d, mid[1] + out[1] * d);
+                    if !p.in_building(x, y)
+                        && !p.on_road(x, y, 0.3)
+                        && !p.near(ItemKind::BatterySwap, x, y, 25.0)
+                        && p.try_place(ItemKind::BatterySwap, x, y, out, ((k * 53) & 255) as u8)
+                    {
+                        swap_placed += 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let built = |d: &TileDetail, x: f32, y: f32| d.ground.cover_at(x, y).is_built_up();
+    let profile_len = |prof: &[[f32; 3]]| -> f32 {
+        prof.windows(2)
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum()
+    };
+    // Sparse roadside gas stations along wide arterial streets so players can always refuel.
+    let tile_hash = (p.tile.tile_id[0].wrapping_mul(73) ^ p.tile.tile_id[1].wrapping_mul(151)).unsigned_abs();
+    if fuel_placed == 0 && tile_hash.is_multiple_of(5) {
+        'outer: for (road, ex) in p.tile.roads.iter().zip(&p.detail.roads) {
+            let len = profile_len(&ex.profile);
+            if ex.structure != RoadStructure::Ground || road.width_m < 14.0 || len < 60.0 {
+                continue;
+            }
+            let half = road.width_m * 0.5;
+            if let Some((pt, dir)) = along(&ex.profile, len * 0.5) {
+                for side in [1.0f32, -1.0] {
+                    let n = [-dir[1] * side, dir[0] * side];
+                    let (x, y) = (pt[0] + n[0] * (half + 4.8), pt[1] + n[1] * (half + 4.8));
+                    if built(p.detail, x, y)
+                        && !p.in_building(x, y)
+                        && !p.on_road(x, y, 0.5)
+                        && !p.in_market(x, y)
+                        && p.try_place(ItemKind::FuelPump, x, y, [-n[0], -n[1]], (tile_hash & 255) as u8)
+                    {
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+    // Sparse GoStation cabinets along secondary/arterial pavements.
+    if swap_placed == 0 && tile_hash.is_multiple_of(3) {
+        'swap: for (road, ex) in p.tile.roads.iter().zip(&p.detail.roads) {
+            let len = profile_len(&ex.profile);
+            if ex.structure != RoadStructure::Ground || !has_sidewalk(road.road_class) || len < 45.0 {
+                continue;
+            }
+            let half = road.width_m * 0.5;
+            if let Some((pt, dir)) = along(&ex.profile, len * 0.35) {
+                let n = [-dir[1], dir[0]];
+                let (x, y) = (pt[0] + n[0] * (half + 1.6), pt[1] + n[1] * (half + 1.6));
+                if built(p.detail, x, y)
+                    && !p.in_building(x, y)
+                    && !p.on_road(x, y, 0.2)
+                    && p.try_place(ItemKind::BatterySwap, x, y, [-n[0], -n[1]], (tile_hash & 255) as u8)
+                {
+                    break 'swap;
+                }
             }
         }
     }
@@ -897,7 +1215,7 @@ mod tests {
         assert!(count(ItemKind::StreetLamp) >= 6, "{}", count(ItemKind::StreetLamp));
         let trees = t.detail.items.iter().filter(|i| i.kind.is_leafy()).count();
         assert!(trees >= 6, "{trees}");
-        for i in t.detail.items.iter().filter(|i| i.kind != ItemKind::HighwayLamp) {
+        for i in t.detail.items.iter().filter(|i| !matches!(i.kind, ItemKind::HighwayLamp | ItemKind::SteelPlate | ItemKind::SpeedBump | ItemKind::Pothole)) {
             for (road, ex) in t.tile.roads.iter().zip(&t.detail.roads) {
                 if ex.structure == RoadStructure::Ground {
                     for w in ex.profile.windows(2) {
@@ -956,7 +1274,7 @@ mod tests {
         // Raohe Street in the streets of the sample chunk: only the position of the tile matters.
         let mut t = tile(40);
         let detail = t.detail.clone();
-        let mut p = Placer { markets: vec![[128.0, 128.0, 100.0]], free: Occupancy::of_tile(&t.tile, &detail, 3.5), tile: &t.tile, detail: &detail, items: Vec::new() };
+        let mut p = Placer { markets: vec![[128.0, 128.0, 100.0]], nearby_roads: Vec::new(), free: Occupancy::of_tile(&t.tile, &detail, 3.5), tile: &t.tile, detail: &detail, items: Vec::new() };
         night_market(&mut p);
         assert!(p.items.len() > 10, "{}", p.items.len());
         assert!(p.items.iter().all(|i| i.kind == ItemKind::FoodStall && !p.on_road(i.pos[0], i.pos[1], 0.2) && !p.in_building(i.pos[0], i.pos[1])));

@@ -133,8 +133,14 @@ pub fn road_marks(t: &WorldTile, g: &mut TileGeometry) {
             let free = |back: f32| clear(c, lane(0, back).s, j, 3.0);
             if j.signal {
                 if w * lanes as f32 > 4.6 && free(r + 9.0) {
-                    // Waiting box for scooters between both stop lines.
+                    // Waiting box (機車待轉區) with crisp white border frame between both stop lines.
                     let l = Lane { off: if fwd { -(from + w * lanes as f32 * 0.5) } else { from + w * lanes as f32 * 0.5 }, ..lane(0, r + 8.0) };
+                    for u in [-1.55, 1.43] {
+                        l.rect(&mut g.deco, [u, u + 0.12], [-0.4, 2.3], white());
+                    }
+                    for y in [-0.4, 2.18] {
+                        l.rect(&mut g.deco, [-1.55, 1.55], [y, y + 0.12], white());
+                    }
                     l.word(&mut g.decals, decals::SCOOTER_BOX, 0.0, 1.9, 2.4, white());
                 }
                 if !free(r + 17.0) {
@@ -155,14 +161,14 @@ pub fn road_marks(t: &WorldTile, g: &mut TileGeometry) {
                     // The minor street stops.
                     let l = lane(lanes - 1, r + 1.3);
                     l.rect(&mut g.deco, [-w * 0.5 + 0.1, w * 0.5 - 0.1], [-0.3, 0.0], white());
-                    lane(lanes - 1, r + 4.6).word(&mut g.decals, decals::STOP, 0.0, 2.6, 1.4, white());
+                    lane(lanes - 1, r + 4.6).word(&mut g.decals, decals::STOP, 0.0, 3.0, 1.65, white());
                 } else if road.road_class != RoadClass::Arterial && free(r + 12.0) {
-                    lane(lanes - 1, r + 11.0).word(&mut g.decals, decals::SLOW, 0.0, 2.8, 1.4, white());
+                    lane(lanes - 1, r + 11.0).word(&mut g.decals, decals::SLOW, 0.0, 3.0, 1.65, white());
                 }
             }
         }
-        // Box junction (黃網線) on every third signalised crossing.
-        if j.signal && (5.0..13.0).contains(r) && (j.pos[0] * 7.0 + j.pos[1] * 13.0) as i32 % 3 == 0 {
+        // Box junction (黃網線) on every second signalised crossing.
+        if j.signal && (5.0..14.0).contains(r) && (j.pos[0] * 7.0 + j.pos[1] * 13.0) as i32 % 2 == 0 {
             let (d, h) = (j.arms[0].dir, r * 0.72);
             let at = |u: f32, v: f32| {
                 let (x, y) = (j.pos[0] + d[0] * u - d[1] * v, j.pos[1] + d[1] * u + d[0] * v);
@@ -256,7 +262,16 @@ fn parking_bay(i: &StreetItem, t: &WorldTile, g: &mut TileGeometry) {
         let (x, y) = (i.pos[0] + i.dir[0] * u + n[0] * v, i.pos[1] + i.dir[1] * u + n[1] * v);
         v3(x, y, t.detail.ground.height(x.clamp(0.0, SIZE), y.clamp(0.0, SIZE)) + 0.05)
     };
-    let mut line = |u0: f32, u1: f32, v0: f32, v1: f32| g.deco.quad([at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)], white());
+    let disabled = i.variant.is_multiple_of(7);
+    let loading = i.variant % 7 == 1;
+    let border = if disabled {
+        rgb([34, 118, 224])
+    } else if loading {
+        yellow()
+    } else {
+        white()
+    };
+    let mut line = |u0: f32, u1: f32, v0: f32, v1: f32| g.deco.quad([at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)], border);
     for v in [-1.05, 0.97] {
         line(-2.8, 0.0, v, v + 0.08);
         line(0.0, 2.8, v, v + 0.08);
@@ -264,6 +279,13 @@ fn parking_bay(i: &StreetItem, t: &WorldTile, g: &mut TileGeometry) {
     for u in [-2.8, 2.72] {
         line(u, u + 0.08, -1.05, 1.05);
     }
+    if disabled {
+        // Blue pad inside accessible parking bays.
+        g.deco.quad([at(-0.9, -0.55), at(0.9, -0.55), at(0.9, 0.55), at(-0.9, 0.55)], rgb([34, 118, 224]));
+    }
+    // Bay number tick strip on the kerbside corner.
+    let strip = white();
+    g.deco.quad([at(1.9, -0.92), at(2.55, -0.92), at(2.55, -0.68), at(1.9, -0.68)], strip);
     // Meter post at the kerb.
     let (post, steel) = (at(2.55, -1.3), rgb([150, 154, 158]));
     g.deco.column(post, [0.08, 0.08], 1.1, 4, 1.0, steel);

@@ -18,6 +18,15 @@ import package::mist::mist_over;
 // Divides 256 m, the step in which the origin moves.
 const REPEAT_M: f32 = 12.8;
 
+// Drifting cloud shadows; integer multiples of 2*pi/256 keep origin shifts seamless.
+fn cloud_shadow(p: vec2<f32>, t: f32) -> f32 {
+    let q = p * (6.2831853 / 256.0) + t * vec2<f32>(0.042, 0.018);
+    let c1 = sin(q.x + cos(q.y + 0.7)) * cos(q.y - sin(q.x));
+    let c2 = sin(q.x * 2.0 - q.y + 1.3) * 0.45;
+    let cover = smoothstep(0.10, 0.85, 0.5 + 0.5 * (c1 * 0.75 + c2 * 0.45));
+    return mix(1.0, 0.84, cover);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
 @if(VISIBILITY_RANGE_DITHER)
@@ -45,11 +54,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let reach = 0.22 + 0.42 * (0.5 + 0.5 * sin(globals.time * 0.7 + wide * 25.0));
         let edge = smoothstep(reach - 0.35, reach - 0.05, height) * (1.0 - smoothstep(reach - 0.04, reach, height));
         let foam = max(edge, 1.0 - smoothstep(0.0, 0.2, height)) * (0.55 + 0.45 * smoothstep(0.3, 0.7, fine)) * smoothstep(0.0, 0.12, 1.0 - in.color.a);
-        // Sand stays dark up to the highest waves.
+        // Sand stays dark and glassy up to the highest waves.
         let wet = (1.0 - smoothstep(0.55, 0.85, height)) * smoothstep(0.0, 0.12, 1.0 - in.color.a);
         let sand = pbr_input.material.base_color.rgb * mix(1.0, 0.6, wet);
         pbr_input.material.base_color = vec4<f32>(mix(sand, vec3<f32>(0.86, 0.89, 0.90), foam), 1.0);
+        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.18, wet * (1.0 - foam));
     }
+
+    let c_shade = cloud_shadow(in.world_position.xz, globals.time);
+    pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * c_shade, pbr_input.material.base_color.a);
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
