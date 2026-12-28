@@ -1,0 +1,11 @@
+[package]
+name = "tw_core"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Pure headless simulation core for Virtual Taiwan (zero rendering/window/audio dependencies)"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

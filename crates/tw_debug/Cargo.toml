@@ -1,0 +1,16 @@
+[package]
+name = "tw_debug"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "God Mode in-game developer debug overlays and tuning tools for Virtual Taiwan"
+
+[dependencies]
+tw_core = { path = "../tw_core" }
+bevy.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bevy = { workspace = true, features = ["bevy_ui", "bevy_ui_render", "bevy_text"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { version = "0.3", features = ["Document", "Element", "Window"] }

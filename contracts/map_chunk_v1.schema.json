@@ -1,0 +1,356 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://virtual-taiwan.local/contracts/map_chunk_v1.schema.json",
+  "title": "Virtual Taiwan Map Chunk v1",
+  "description": "Compact map data baked from OpenStreetMap and the 20 m DEM. A region chunk covers 16x16 tiles (4096 m), a city chunk 4x4 tiles (1024 m). Coordinates are integer decimeters from the chunk's south-west corner; `p` and heights are delta-encoded.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "level",
+    "chunk",
+    "terrain",
+    "cover",
+    "names",
+    "roads",
+    "rails",
+    "buildings",
+    "pois"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "level": {
+      "enum": [
+        "region",
+        "city"
+      ]
+    },
+    "chunk": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "terrain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resolution",
+        "heights_dm"
+      ],
+      "properties": {
+        "resolution": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 257
+        },
+        "heights_dm": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 4
+        }
+      }
+    },
+    "cover": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resolution",
+        "rle"
+      ],
+      "properties": {
+        "resolution": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "rle": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "names": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "roads": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/road"
+      }
+    },
+    "rails": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rail"
+      }
+    },
+    "buildings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/building"
+      }
+    },
+    "pois": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/poi"
+      }
+    }
+  },
+  "$defs": {
+    "road": {
+      "description": "c class, n name index, r route number, l lanes forward/backward, w width dm, s speed km/h, f flags (1 one-way, 2 bridge, 4 tunnel, 8 bus lane, 16 link), p points, z deck elevation dm per vertex",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "c",
+        "l",
+        "w",
+        "s",
+        "p"
+      ],
+      "properties": {
+        "c": {
+          "enum": [
+            "motorway",
+            "arterial",
+            "secondary",
+            "residential",
+            "service",
+            "footway",
+            "cycleway"
+          ]
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "r": {
+          "type": "string",
+          "minLength": 1
+        },
+        "l": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 12
+          }
+        },
+        "w": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 130
+        },
+        "f": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 31
+        },
+        "p": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 4
+        },
+        "z": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "rail": {
+      "description": "k kind, n name index, f flags, p points, z rail elevation dm per vertex",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "k",
+        "p",
+        "z"
+      ],
+      "properties": {
+        "k": {
+          "enum": [
+            "high_speed",
+            "mainline",
+            "metro",
+            "light_rail",
+            "narrow"
+          ]
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "f": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 31
+        },
+        "p": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 4
+        },
+        "z": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 2
+        }
+      }
+    },
+    "building": {
+      "description": "i OSM id, u usage, f floors, n name index, s storefronts [kind, name index or null], p footprint",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "i",
+        "u",
+        "f",
+        "p"
+      ],
+      "properties": {
+        "i": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "u": {
+          "enum": [
+            "residential",
+            "convenience_store",
+            "restaurant",
+            "commercial",
+            "campus",
+            "civic",
+            "transit_station"
+          ]
+        },
+        "f": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 130
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "s": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+              {
+                "enum": [
+                  "convenience",
+                  "bubble_tea",
+                  "restaurant",
+                  "cafe",
+                  "breakfast",
+                  "bakery",
+                  "supermarket",
+                  "pharmacy",
+                  "clinic",
+                  "bank",
+                  "clothes",
+                  "electronics",
+                  "optician",
+                  "hair_salon",
+                  "scooter_repair",
+                  "hardware",
+                  "books",
+                  "betel_nut",
+                  "hotel",
+                  "school",
+                  "temple",
+                  "fuel",
+                  "post",
+                  "other"
+                ]
+              },
+              {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            ]
+          }
+        },
+        "p": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 6
+        }
+      }
+    },
+    "poi": {
+      "description": "k kind, n name index, x/y position dm",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "k",
+        "x",
+        "y"
+      ],
+      "properties": {
+        "k": {
+          "enum": [
+            "traffic_signal",
+            "bus_stop",
+            "bike_share",
+            "station",
+            "station_exit",
+            "tree",
+            "attraction",
+            "place",
+            "peak",
+            "shop"
+          ]
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "x": {
+          "type": "integer"
+        },
+        "y": {
+          "type": "integer"
+        }
+      }
+    }
+  }
+}

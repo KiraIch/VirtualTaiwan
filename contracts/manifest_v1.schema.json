@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://virtual-taiwan.local/contracts/manifest_v1.schema.json",
+  "title": "Virtual Taiwan CC0 Asset Manifest v1",
+  "description": "Registry of 3D assets, physical metadata, CC0 provenance, and procedural fallback definitions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "assets"],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "assets": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/asset_entry" },
+      "minItems": 1
+    }
+  },
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "prefixItems": [{ "type": "number" }, { "type": "number" }, { "type": "number" }],
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "positive_vec3": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number", "exclusiveMinimum": 0 },
+        { "type": "number", "exclusiveMinimum": 0 },
+        { "type": "number", "exclusiveMinimum": 0 }
+      ],
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "rgba": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+      ],
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "primitive_shape": {
+      "type": "string",
+      "enum": ["box", "cylinder", "capsule"]
+    },
+    "sub_part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shape", "offset_m", "size_m", "color_rgba"],
+      "properties": {
+        "shape": { "$ref": "#/$defs/primitive_shape" },
+        "offset_m": { "$ref": "#/$defs/vec3" },
+        "size_m": { "$ref": "#/$defs/positive_vec3" },
+        "color_rgba": { "$ref": "#/$defs/rgba" }
+      }
+    },
+    "cc0_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["license", "author", "source_url", "local_path"],
+      "properties": {
+        "license": { "type": "string", "minLength": 1 },
+        "author": { "type": "string", "minLength": 1 },
+        "source_url": { "type": "string", "minLength": 1 },
+        "local_path": { "type": "string", "minLength": 1 }
+      }
+    },
+    "fallback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shape", "base_color_rgba", "roughness", "metallic"],
+      "properties": {
+        "shape": {
+          "type": "string",
+          "enum": ["box", "cylinder", "capsule", "composite"]
+        },
+        "base_color_rgba": { "$ref": "#/$defs/rgba" },
+        "roughness": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "metallic": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "emissive_rgba": {
+          "oneOf": [
+            { "$ref": "#/$defs/rgba" },
+            { "type": "null" }
+          ]
+        },
+        "sub_parts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/sub_part" }
+        }
+      }
+    },
+    "asset_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "display_name",
+        "category",
+        "aabb_m",
+        "collider",
+        "physics_tier",
+        "interactable",
+        "grabbable",
+        "mass_kg",
+        "cc0_source",
+        "fallback"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+        "display_name": { "type": "string", "minLength": 1 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "street_furniture",
+            "vehicle",
+            "building_part",
+            "interior_furniture",
+            "small_prop",
+            "transit",
+            "foliage",
+            "character"
+          ]
+        },
+        "aabb_m": { "$ref": "#/$defs/positive_vec3" },
+        "collider": {
+          "type": "string",
+          "enum": ["box", "capsule", "cylinder", "convex_hull", "trimesh", "none"]
+        },
+        "physics_tier": {
+          "type": "string",
+          "enum": ["static", "dynamic_critical", "dynamic_small_prop", "kinematic"]
+        },
+        "interactable": { "type": "boolean" },
+        "grabbable": { "type": "boolean" },
+        "mass_kg": { "type": "number", "minimum": 0.0 },
+        "cc0_source": { "$ref": "#/$defs/cc0_source" },
+        "fallback": { "$ref": "#/$defs/fallback" }
+      }
+    }
+  }
+}

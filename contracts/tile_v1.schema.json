@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://virtual-taiwan.local/contracts/tile_v1.schema.json",
+  "title": "Virtual Taiwan Baked Tile v1",
+  "description": "256m x 256m offline baked terrain, road network, intersections, building footprints, and street props.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tile_id",
+    "origin_lat",
+    "origin_lon",
+    "tile_size_m",
+    "terrain",
+    "roads",
+    "intersections",
+    "buildings",
+    "props"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "tile_id": {
+      "type": "array",
+      "prefixItems": [{ "type": "integer" }, { "type": "integer" }],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "origin_lat": { "type": "number", "minimum": -90.0, "maximum": 90.0 },
+    "origin_lon": { "type": "number", "minimum": -180.0, "maximum": 180.0 },
+    "tile_size_m": { "type": "number", "const": 256.0 },
+    "terrain": { "$ref": "#/$defs/terrain" },
+    "roads": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/road" }
+    },
+    "intersections": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/intersection" }
+    },
+    "buildings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/building" }
+    },
+    "props": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/tile_prop" }
+    }
+  },
+  "$defs": {
+    "vec2": {
+      "type": "array",
+      "prefixItems": [{ "type": "number" }, { "type": "number" }],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "vec3": {
+      "type": "array",
+      "prefixItems": [{ "type": "number" }, { "type": "number" }, { "type": "number" }],
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "terrain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resolution", "heights_m", "min_elevation_m", "max_elevation_m"],
+      "properties": {
+        "resolution": { "type": "integer", "minimum": 2 },
+        "heights_m": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 4
+        },
+        "min_elevation_m": { "type": "number" },
+        "max_elevation_m": { "type": "number" },
+        "heightmap_file": { "type": ["string", "null"] }
+      }
+    },
+    "road": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "road_class",
+        "oneway",
+        "lanes_forward",
+        "lanes_backward",
+        "speed_limit_kph",
+        "has_bus_lane",
+        "has_scooter_waiting_box",
+        "width_m",
+        "centerline"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "road_class": {
+          "type": "string",
+          "enum": ["motorway", "arterial", "secondary", "residential", "service", "footway", "cycleway"]
+        },
+        "oneway": { "type": "boolean" },
+        "lanes_forward": { "type": "integer", "minimum": 0 },
+        "lanes_backward": { "type": "integer", "minimum": 0 },
+        "speed_limit_kph": { "type": "number", "exclusiveMinimum": 0 },
+        "has_bus_lane": { "type": "boolean" },
+        "has_scooter_waiting_box": { "type": "boolean" },
+        "width_m": { "type": "number", "exclusiveMinimum": 0 },
+        "centerline": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/vec2" },
+          "minItems": 2
+        }
+      }
+    },
+    "intersection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "position",
+        "has_traffic_signal",
+        "signal_cycle_s",
+        "has_scooter_two_stage_box",
+        "connected_road_ids"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "position": { "$ref": "#/$defs/vec2" },
+        "has_traffic_signal": { "type": "boolean" },
+        "signal_cycle_s": { "type": "number", "minimum": 0 },
+        "has_scooter_two_stage_box": { "type": "boolean" },
+        "connected_road_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1
+        }
+      }
+    },
+    "building": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "osm_id",
+        "centroid_lat",
+        "centroid_lon",
+        "footprint",
+        "floors",
+        "floor_height_m",
+        "usage",
+        "has_arcade",
+        "arcade_depth_m",
+        "arcade_sides",
+        "enterable",
+        "seed"
+      ],
+      "properties": {
+        "osm_id": { "type": "integer", "minimum": 0 },
+        "name": { "type": ["string", "null"] },
+        "centroid_lat": { "type": "number", "minimum": -90.0, "maximum": 90.0 },
+        "centroid_lon": { "type": "number", "minimum": -180.0, "maximum": 180.0 },
+        "footprint": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/vec2" },
+          "minItems": 3
+        },
+        "floors": { "type": "integer", "minimum": 1 },
+        "floor_height_m": { "type": "number", "exclusiveMinimum": 0 },
+        "usage": {
+          "type": "string",
+          "enum": [
+            "residential",
+            "convenience_store",
+            "restaurant",
+            "commercial",
+            "campus",
+            "civic",
+            "transit_station"
+          ]
+        },
+        "has_arcade": { "type": "boolean" },
+        "arcade_depth_m": { "type": "number", "minimum": 0 },
+        "arcade_sides": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0 }
+        },
+        "enterable": { "type": "boolean" },
+        "seed": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "tile_prop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uid", "asset_id", "position", "yaw_rad", "scale"],
+      "properties": {
+        "uid": { "type": "string", "minLength": 1 },
+        "asset_id": { "type": "string", "minLength": 1 },
+        "position": { "$ref": "#/$defs/vec3" },
+        "yaw_rad": { "type": "number" },
+        "scale": { "$ref": "#/$defs/vec3" }
+      }
+    }
+  }
+}

@@ -1,0 +1,26 @@
+[project]
+name = "bake-tw"
+version = "0.1.0"
+description = "Offline Taiwan GIS data baker for Virtual Taiwan (OSM, NLSC DEM, TDX -> 256m x 256m tiles)"
+requires-python = ">=3.10"
+dependencies = [
+    "jsonschema>=4.20",
+]
+
+# Only bake_taiwan.py needs these; the mock baker and the validator use the standard library.
+[project.optional-dependencies]
+taiwan = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pillow>=10",
+    "opencv-python-headless>=4.9",
+]
+
+[project.scripts]
+bake-tw = "bake:main"
+bake-taiwan = "bake_taiwan:main"
+fetch-osm = "fetch_osm:main"
+validate-baked = "validate_baked:main"
+
+[tool.setuptools]
+py-modules = ["bake", "bake_taiwan", "fetch_osm", "twgeo", "validate_baked"]

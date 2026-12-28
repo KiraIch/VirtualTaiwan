@@ -1,0 +1,47 @@
+[package]
+name = "tw_render"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Bevy + Rapier3D client renderer for Virtual Taiwan"
+
+[dependencies]
+tw_core = { path = "../tw_core" }
+tw_debug = { path = "../tw_debug" }
+bevy.workspace = true
+bevy_rapier3d.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bevy = { workspace = true, features = ["multi_threaded", "bevy_gilrs", "bevy_ui", "bevy_ui_render", "bevy_text", "bevy_gltf", "png", "jpeg", "x11", "wayland"] }
+ab_glyph = "0.2.33"
+# Sound output; browsers bring their own.
+cpal = "0.17.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bevy = { workspace = true, features = ["webgpu", "bevy_gilrs", "bevy_gltf", "png", "jpeg"] }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "AudioBuffer",
+    "AudioBufferSourceNode",
+    "AudioContext",
+    "AudioContextState",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioParam",
+    "AudioScheduledSourceNode",
+    "BaseAudioContext",
+    "CanvasRenderingContext2d",
+    "Document",
+    "Element",
+    "HtmlCollection",
+    "GainNode",
+    "HtmlCanvasElement",
+    "ImageData",
+    "Location",
+    "MediaQueryList",
+    "StereoPannerNode",
+    "Storage",
+    "Window",
+] }

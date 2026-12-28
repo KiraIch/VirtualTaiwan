@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://virtual-taiwan.local/contracts/transit_v1.schema.json",
+  "title": "Virtual Taiwan Transit Schedule v1",
+  "description": "Offline baked bus routes, MRT lines/stations, and YouBike 2.0 dock definitions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "region",
+    "bus_routes",
+    "mrt_lines",
+    "youbike_stations"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "region": { "type": "string", "minLength": 1 },
+    "bus_routes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/bus_route" }
+    },
+    "mrt_lines": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/mrt_line" }
+    },
+    "youbike_stations": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/youbike_station" }
+    }
+  },
+  "$defs": {
+    "vec2": {
+      "type": "array",
+      "prefixItems": [{ "type": "number" }, { "type": "number" }],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "bus_stop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stop_id", "name", "position", "dwell_time_s"],
+      "properties": {
+        "stop_id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "position": { "$ref": "#/$defs/vec2" },
+        "dwell_time_s": { "type": "number", "minimum": 0 }
+      }
+    },
+    "bus_route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "route_id",
+        "route_name",
+        "operator",
+        "direction",
+        "headway_peak_s",
+        "headway_offpeak_s",
+        "service_start_sec",
+        "service_end_sec",
+        "stops",
+        "polyline"
+      ],
+      "properties": {
+        "route_id": { "type": "string", "minLength": 1 },
+        "route_name": { "type": "string", "minLength": 1 },
+        "operator": { "type": "string", "minLength": 1 },
+        "direction": { "type": "integer", "enum": [0, 1] },
+        "headway_peak_s": { "type": "number", "exclusiveMinimum": 0 },
+        "headway_offpeak_s": { "type": "number", "exclusiveMinimum": 0 },
+        "service_start_sec": { "type": "number", "minimum": 0, "maximum": 86400 },
+        "service_end_sec": { "type": "number", "minimum": 0, "maximum": 86400 },
+        "stops": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/bus_stop" },
+          "minItems": 2
+        },
+        "polyline": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/vec2" },
+          "minItems": 2
+        }
+      }
+    },
+    "mrt_entrance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "position"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "position": { "$ref": "#/$defs/vec2" }
+      }
+    },
+    "mrt_station": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["station_id", "name", "entrances"],
+      "properties": {
+        "station_id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "entrances": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/mrt_entrance" },
+          "minItems": 1
+        }
+      }
+    },
+    "mrt_line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "line_id",
+        "line_name",
+        "color_hex",
+        "headway_peak_s",
+        "headway_offpeak_s",
+        "stations"
+      ],
+      "properties": {
+        "line_id": { "type": "string", "minLength": 1 },
+        "line_name": { "type": "string", "minLength": 1 },
+        "color_hex": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "headway_peak_s": { "type": "number", "exclusiveMinimum": 0 },
+        "headway_offpeak_s": { "type": "number", "exclusiveMinimum": 0 },
+        "stations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/mrt_station" },
+          "minItems": 1
+        }
+      }
+    },
+    "youbike_station": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["station_id", "name", "position", "capacity", "initial_bikes"],
+      "properties": {
+        "station_id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "position": { "$ref": "#/$defs/vec2" },
+        "capacity": { "type": "integer", "minimum": 1 },
+        "initial_bikes": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

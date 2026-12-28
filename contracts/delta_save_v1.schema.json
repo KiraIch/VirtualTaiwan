@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://virtual-taiwan.local/contracts/delta_save_v1.schema.json",
+  "title": "Virtual Taiwan Player Delta Save v1",
+  "description": "Compact save format storing only deltas relative to deterministic PCG seeds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "save_id",
+    "updated_at_unix_s",
+    "world_time_s",
+    "weather",
+    "tw_chaos",
+    "player_transform",
+    "deltas"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "save_id": { "type": "string", "minLength": 1 },
+    "updated_at_unix_s": { "type": "integer", "minimum": 0 },
+    "world_time_s": { "type": "number", "minimum": 0.0, "exclusiveMaximum": 86400.0 },
+    "weather": {
+      "type": "string",
+      "enum": ["sunny", "afternoon_thunderstorm", "plum_rain", "typhoon"]
+    },
+    "tw_chaos": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+    "player_transform": { "$ref": "#/$defs/player_transform" },
+    "deltas": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/object_delta" }
+    }
+  },
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "prefixItems": [{ "type": "number" }, { "type": "number" }, { "type": "number" }],
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "quat": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number" },
+        { "type": "number" },
+        { "type": "number" },
+        { "type": "number" }
+      ],
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "player_transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["position", "yaw_rad", "pitch_rad"],
+      "properties": {
+        "position": { "$ref": "#/$defs/vec3" },
+        "yaw_rad": { "type": "number" },
+        "pitch_rad": { "type": "number" }
+      }
+    },
+    "object_transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["position", "rotation_xyzw", "scale"],
+      "properties": {
+        "position": { "$ref": "#/$defs/vec3" },
+        "rotation_xyzw": { "$ref": "#/$defs/quat" },
+        "scale": { "$ref": "#/$defs/vec3" }
+      }
+    },
+    "object_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "is_open": { "type": ["boolean", "null"] },
+        "is_lit": { "type": ["boolean", "null"] },
+        "custom_flags": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "object_delta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["building_id", "object_uid", "transform", "state"],
+      "properties": {
+        "building_id": { "type": "string", "minLength": 1 },
+        "object_uid": { "type": "string", "minLength": 1 },
+        "transform": { "$ref": "#/$defs/object_transform" },
+        "state": { "$ref": "#/$defs/object_state" }
+      }
+    }
+  }
+}

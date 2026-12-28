@@ -1,0 +1,12 @@
+/target
+assets/baked_tiles/*.bin
+assets/baked_tiles/*.png
+assets/baked_tiles/*.json
+!assets/baked_tiles/.gitkeep
+tools/bake_tw/.venv
+__pycache__/
+*.pyc
+.DS_Store
+dist/
+/saves
+/screenshots

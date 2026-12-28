@@ -1,0 +1,732 @@
+{
+  "schema_version": "1.0",
+  "assets": [
+    {
+      "id": "tw_traffic_light",
+      "display_name": "台灣橫式紅綠燈 (Traffic Light)",
+      "category": "street_furniture",
+      "aabb_m": [1.8, 5.2, 0.5],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": false,
+      "grabbable": false,
+      "mass_kg": 180.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_traffic_light.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.22, 0.24, 0.26, 1.0],
+        "roughness": 0.55,
+        "metallic": 0.6,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "cylinder", "offset_m": [-0.65, 2.5, 0.0], "size_m": [0.18, 5.0, 0.18], "color_rgba": [0.35, 0.37, 0.39, 1.0] },
+          { "shape": "box", "offset_m": [0.1, 4.85, 0.0], "size_m": [1.5, 0.16, 0.16], "color_rgba": [0.35, 0.37, 0.39, 1.0] },
+          { "shape": "box", "offset_m": [0.25, 4.55, 0.08], "size_m": [1.1, 0.4, 0.26], "color_rgba": [0.12, 0.13, 0.14, 1.0] },
+          { "shape": "cylinder", "offset_m": [-0.08, 4.55, 0.2], "size_m": [0.22, 0.06, 0.22], "color_rgba": [0.95, 0.15, 0.12, 1.0] },
+          { "shape": "cylinder", "offset_m": [0.25, 4.55, 0.2], "size_m": [0.22, 0.06, 0.22], "color_rgba": [0.98, 0.78, 0.12, 1.0] },
+          { "shape": "cylinder", "offset_m": [0.58, 4.55, 0.2], "size_m": [0.22, 0.06, 0.22], "color_rgba": [0.12, 0.88, 0.38, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_street_lamp",
+      "display_name": "台北路燈 (Street Lamp)",
+      "category": "street_furniture",
+      "aabb_m": [1.4, 6.5, 0.35],
+      "collider": "cylinder",
+      "physics_tier": "static",
+      "interactable": false,
+      "grabbable": false,
+      "mass_kg": 140.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_street_lamp.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.3, 0.33, 0.35, 1.0],
+        "roughness": 0.45,
+        "metallic": 0.7,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "cylinder", "offset_m": [-0.5, 3.1, 0.0], "size_m": [0.14, 6.2, 0.14], "color_rgba": [0.3, 0.33, 0.35, 1.0] },
+          { "shape": "box", "offset_m": [0.05, 6.15, 0.0], "size_m": [1.1, 0.1, 0.12], "color_rgba": [0.3, 0.33, 0.35, 1.0] },
+          { "shape": "box", "offset_m": [0.45, 6.08, 0.0], "size_m": [0.45, 0.12, 0.25], "color_rgba": [0.95, 0.92, 0.78, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_bus_shelter",
+      "display_name": "公車候車亭 (Bus Shelter)",
+      "category": "transit",
+      "aabb_m": [4.2, 2.7, 1.8],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": false,
+      "grabbable": false,
+      "mass_kg": 650.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_bus_shelter.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.24, 0.28, 0.3, 1.0],
+        "roughness": 0.4,
+        "metallic": 0.65,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "box", "offset_m": [0.0, 2.55, 0.0], "size_m": [4.2, 0.18, 1.8], "color_rgba": [0.22, 0.27, 0.29, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 1.3, -0.82], "size_m": [4.0, 2.4, 0.08], "color_rgba": [0.68, 0.82, 0.88, 0.65] },
+          { "shape": "box", "offset_m": [-1.92, 1.25, 0.0], "size_m": [0.12, 2.5, 0.12], "color_rgba": [0.25, 0.28, 0.3, 1.0] },
+          { "shape": "box", "offset_m": [1.92, 1.25, 0.0], "size_m": [0.12, 2.5, 0.12], "color_rgba": [0.25, 0.28, 0.3, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 0.45, -0.4], "size_m": [2.8, 0.08, 0.42], "color_rgba": [0.58, 0.42, 0.26, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_bus_stop_pole",
+      "display_name": "公車站牌 (Bus Stop Pole)",
+      "category": "transit",
+      "aabb_m": [0.45, 2.4, 0.45],
+      "collider": "cylinder",
+      "physics_tier": "static",
+      "interactable": true,
+      "grabbable": false,
+      "mass_kg": 45.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_bus_stop_pole.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.85, 0.87, 0.89, 1.0],
+        "roughness": 0.45,
+        "metallic": 0.4,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "cylinder", "offset_m": [0.0, 1.1, 0.0], "size_m": [0.08, 2.2, 0.08], "color_rgba": [0.3, 0.35, 0.38, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 1.8, 0.0], "size_m": [0.38, 0.85, 0.14], "color_rgba": [0.12, 0.46, 0.78, 1.0] },
+          { "shape": "cylinder", "offset_m": [0.0, 2.32, 0.0], "size_m": [0.36, 0.06, 0.36], "color_rgba": [0.95, 0.95, 0.95, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_youbike_dock",
+      "display_name": "YouBike 2.0 停車柱 (YouBike Dock)",
+      "category": "transit",
+      "aabb_m": [0.32, 1.15, 0.52],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": true,
+      "grabbable": false,
+      "mass_kg": 35.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_youbike_dock.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.92, 0.92, 0.9, 1.0],
+        "roughness": 0.4,
+        "metallic": 0.25,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "box", "offset_m": [0.0, 0.55, 0.0], "size_m": [0.22, 1.1, 0.32], "color_rgba": [0.92, 0.92, 0.9, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 1.02, 0.08], "size_m": [0.24, 0.14, 0.2], "color_rgba": [0.98, 0.78, 0.08, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_mrt_entrance",
+      "display_name": "台北捷運出入口 (MRT Entrance)",
+      "category": "transit",
+      "aabb_m": [5.6, 4.4, 9.0],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": true,
+      "grabbable": false,
+      "mass_kg": 8000.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_mrt_entrance.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.0, 0.52, 0.35, 1.0],
+        "roughness": 0.35,
+        "metallic": 0.45,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "box", "offset_m": [0.0, 4.1, 0.0], "size_m": [5.6, 0.32, 9.0], "color_rgba": [0.76, 0.82, 0.84, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 3.85, 4.42], "size_m": [5.6, 0.55, 0.18], "color_rgba": [0.0, 0.52, 0.35, 1.0] },
+          { "shape": "box", "offset_m": [-2.65, 2.0, 0.0], "size_m": [0.22, 4.0, 8.8], "color_rgba": [0.68, 0.82, 0.86, 0.65] },
+          { "shape": "box", "offset_m": [2.65, 2.0, 0.0], "size_m": [0.22, 4.0, 8.8], "color_rgba": [0.68, 0.82, 0.86, 0.65] }
+        ]
+      }
+    },
+    {
+      "id": "tw_arcade_pillar",
+      "display_name": "騎樓洗石子柱 (Arcade Pillar)",
+      "category": "building_part",
+      "aabb_m": [0.65, 3.6, 0.65],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": false,
+      "grabbable": false,
+      "mass_kg": 1800.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_arcade_pillar.glb"
+      },
+      "fallback": {
+        "shape": "box",
+        "base_color_rgba": [0.78, 0.75, 0.69, 1.0],
+        "roughness": 0.85,
+        "metallic": 0.0,
+        "emissive_rgba": null
+      }
+    },
+    {
+      "id": "tw_vertical_signboard",
+      "display_name": "台式直式霓虹招牌 (Vertical Signboard)",
+      "category": "street_furniture",
+      "aabb_m": [0.95, 3.8, 0.3],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": false,
+      "grabbable": false,
+      "mass_kg": 65.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_vertical_signboard.glb"
+      },
+      "fallback": {
+        "shape": "box",
+        "base_color_rgba": [0.96, 0.32, 0.22, 1.0],
+        "roughness": 0.3,
+        "metallic": 0.1,
+        "emissive_rgba": [0.45, 0.12, 0.06, 1.0]
+      }
+    },
+    {
+      "id": "tw_ac_outdoor_unit",
+      "display_name": "冷氣室外機 (AC Outdoor Unit)",
+      "category": "building_part",
+      "aabb_m": [0.85, 0.6, 0.34],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": false,
+      "grabbable": false,
+      "mass_kg": 38.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_ac_outdoor_unit.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.84, 0.84, 0.8, 1.0],
+        "roughness": 0.65,
+        "metallic": 0.2,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "box", "offset_m": [0.0, 0.3, 0.0], "size_m": [0.85, 0.6, 0.32], "color_rgba": [0.84, 0.84, 0.8, 1.0] },
+          { "shape": "cylinder", "offset_m": [-0.14, 0.3, 0.16], "size_m": [0.42, 0.04, 0.42], "color_rgba": [0.22, 0.22, 0.24, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_utility_box",
+      "display_name": "台電變電箱 (Taipower Utility Box)",
+      "category": "street_furniture",
+      "aabb_m": [1.35, 1.45, 0.9],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": false,
+      "grabbable": false,
+      "mass_kg": 320.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_utility_box.glb"
+      },
+      "fallback": {
+        "shape": "box",
+        "base_color_rgba": [0.32, 0.5, 0.38, 1.0],
+        "roughness": 0.55,
+        "metallic": 0.45,
+        "emissive_rgba": null
+      }
+    },
+    {
+      "id": "tw_trash_bin",
+      "display_name": "北市雙分類垃圾桶 (Street Trash Bin)",
+      "category": "street_furniture",
+      "aabb_m": [0.95, 1.05, 0.5],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": true,
+      "grabbable": false,
+      "mass_kg": 42.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_trash_bin.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.35, 0.38, 0.42, 1.0],
+        "roughness": 0.6,
+        "metallic": 0.25,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "box", "offset_m": [-0.23, 0.5, 0.0], "size_m": [0.42, 1.0, 0.46], "color_rgba": [0.18, 0.46, 0.72, 1.0] },
+          { "shape": "box", "offset_m": [0.23, 0.5, 0.0], "size_m": [0.42, 1.0, 0.46], "color_rgba": [0.22, 0.58, 0.34, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_street_tree",
+      "display_name": "台北行道樹・榕樹 (Street Banyan Tree)",
+      "category": "foliage",
+      "aabb_m": [4.5, 7.2, 4.5],
+      "collider": "cylinder",
+      "physics_tier": "static",
+      "interactable": false,
+      "grabbable": false,
+      "mass_kg": 1200.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_street_tree.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.22, 0.44, 0.18, 1.0],
+        "roughness": 0.9,
+        "metallic": 0.0,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "cylinder", "offset_m": [0.0, 1.7, 0.0], "size_m": [0.55, 3.4, 0.55], "color_rgba": [0.38, 0.28, 0.2, 1.0] },
+          { "shape": "capsule", "offset_m": [0.0, 4.7, 0.0], "size_m": [4.2, 3.8, 4.2], "color_rgba": [0.2, 0.44, 0.18, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_scooter_125cc",
+      "display_name": "125cc 速克達機車 (Taiwanese Scooter)",
+      "category": "vehicle",
+      "aabb_m": [0.72, 1.12, 1.88],
+      "collider": "box",
+      "physics_tier": "dynamic_critical",
+      "interactable": true,
+      "grabbable": false,
+      "mass_kg": 115.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_scooter_125cc.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.16, 0.22, 0.34, 1.0],
+        "roughness": 0.35,
+        "metallic": 0.4,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "box", "offset_m": [0.0, 0.52, -0.08], "size_m": [0.56, 0.52, 1.35], "color_rgba": [0.16, 0.22, 0.34, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 0.78, -0.2], "size_m": [0.42, 0.14, 0.76], "color_rgba": [0.14, 0.14, 0.15, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 0.96, 0.62], "size_m": [0.7, 0.22, 0.22], "color_rgba": [0.22, 0.24, 0.26, 1.0] },
+          { "shape": "cylinder", "offset_m": [0.0, 0.26, 0.66], "size_m": [0.48, 0.14, 0.48], "color_rgba": [0.12, 0.12, 0.13, 1.0] },
+          { "shape": "cylinder", "offset_m": [0.0, 0.26, -0.66], "size_m": [0.48, 0.14, 0.48], "color_rgba": [0.12, 0.12, 0.13, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_city_bus",
+      "display_name": "台北低底盤公車 (Taipei City Bus)",
+      "category": "vehicle",
+      "aabb_m": [2.5, 3.15, 11.8],
+      "collider": "box",
+      "physics_tier": "kinematic",
+      "interactable": true,
+      "grabbable": false,
+      "mass_kg": 11500.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_city_bus.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.92, 0.94, 0.92, 1.0],
+        "roughness": 0.4,
+        "metallic": 0.25,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "box", "offset_m": [0.0, 1.65, 0.0], "size_m": [2.5, 2.75, 11.8], "color_rgba": [0.92, 0.94, 0.92, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 1.1, 0.0], "size_m": [2.54, 0.55, 11.82], "color_rgba": [0.12, 0.56, 0.34, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 2.05, 0.0], "size_m": [2.52, 0.95, 10.8], "color_rgba": [0.16, 0.24, 0.3, 0.85] },
+          { "shape": "box", "offset_m": [0.0, 2.82, 5.88], "size_m": [1.4, 0.28, 0.06], "color_rgba": [0.98, 0.65, 0.1, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_sedan_taxi",
+      "display_name": "台灣黃色計程車 (Taiwan Taxi Sedan)",
+      "category": "vehicle",
+      "aabb_m": [1.8, 1.48, 4.55],
+      "collider": "box",
+      "physics_tier": "dynamic_critical",
+      "interactable": true,
+      "grabbable": false,
+      "mass_kg": 1350.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_sedan_taxi.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.98, 0.78, 0.05, 1.0],
+        "roughness": 0.3,
+        "metallic": 0.35,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "box", "offset_m": [0.0, 0.56, 0.0], "size_m": [1.8, 0.62, 4.55], "color_rgba": [0.98, 0.78, 0.05, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 1.12, -0.15], "size_m": [1.56, 0.52, 2.2], "color_rgba": [0.98, 0.78, 0.05, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 1.43, -0.05], "size_m": [0.42, 0.14, 0.2], "color_rgba": [1.0, 0.96, 0.75, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_youbike_bicycle",
+      "display_name": "YouBike 2.0 公共自行車 (YouBike Bicycle)",
+      "category": "vehicle",
+      "aabb_m": [0.58, 1.08, 1.72],
+      "collider": "box",
+      "physics_tier": "dynamic_critical",
+      "interactable": true,
+      "grabbable": false,
+      "mass_kg": 18.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_youbike_bicycle.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.98, 0.8, 0.08, 1.0],
+        "roughness": 0.4,
+        "metallic": 0.3,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "box", "offset_m": [0.0, 0.62, 0.0], "size_m": [0.12, 0.18, 1.1], "color_rgba": [0.98, 0.8, 0.08, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 0.98, 0.56], "size_m": [0.58, 0.1, 0.12], "color_rgba": [0.22, 0.22, 0.24, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 0.76, 0.7], "size_m": [0.34, 0.24, 0.26], "color_rgba": [0.25, 0.25, 0.27, 1.0] },
+          { "shape": "cylinder", "offset_m": [0.0, 0.32, 0.58], "size_m": [0.6, 0.06, 0.6], "color_rgba": [0.14, 0.14, 0.15, 1.0] },
+          { "shape": "cylinder", "offset_m": [0.0, 0.32, -0.58], "size_m": [0.6, 0.06, 0.6], "color_rgba": [0.14, 0.14, 0.15, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_cvs_shelf",
+      "display_name": "超商商品貨架 (Convenience Store Shelf)",
+      "category": "interior_furniture",
+      "aabb_m": [1.8, 1.75, 0.55],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": false,
+      "grabbable": false,
+      "mass_kg": 95.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_cvs_shelf.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.92, 0.92, 0.9, 1.0],
+        "roughness": 0.5,
+        "metallic": 0.25,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "box", "offset_m": [0.0, 0.875, -0.22], "size_m": [1.8, 1.75, 0.06], "color_rgba": [0.9, 0.9, 0.88, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 0.42, 0.02], "size_m": [1.76, 0.06, 0.48], "color_rgba": [0.85, 0.86, 0.84, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 0.92, 0.02], "size_m": [1.76, 0.06, 0.48], "color_rgba": [0.85, 0.86, 0.84, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 1.42, 0.02], "size_m": [1.76, 0.06, 0.48], "color_rgba": [0.85, 0.86, 0.84, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_cvs_counter",
+      "display_name": "超商結帳櫃檯 (Convenience Store Counter)",
+      "category": "interior_furniture",
+      "aabb_m": [2.6, 0.95, 0.78],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": true,
+      "grabbable": false,
+      "mass_kg": 130.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_cvs_counter.glb"
+      },
+      "fallback": {
+        "shape": "box",
+        "base_color_rgba": [0.94, 0.93, 0.9, 1.0],
+        "roughness": 0.4,
+        "metallic": 0.1,
+        "emissive_rgba": null
+      }
+    },
+    {
+      "id": "tw_dining_table",
+      "display_name": "小吃店折疊餐桌 (Eatery Dining Table)",
+      "category": "interior_furniture",
+      "aabb_m": [1.2, 0.75, 0.75],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": false,
+      "grabbable": false,
+      "mass_kg": 24.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_dining_table.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.84, 0.85, 0.86, 1.0],
+        "roughness": 0.35,
+        "metallic": 0.55,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "box", "offset_m": [0.0, 0.72, 0.0], "size_m": [1.2, 0.05, 0.75], "color_rgba": [0.84, 0.85, 0.86, 1.0] },
+          { "shape": "box", "offset_m": [-0.52, 0.35, -0.3], "size_m": [0.05, 0.7, 0.05], "color_rgba": [0.65, 0.67, 0.69, 1.0] },
+          { "shape": "box", "offset_m": [0.52, 0.35, -0.3], "size_m": [0.05, 0.7, 0.05], "color_rgba": [0.65, 0.67, 0.69, 1.0] },
+          { "shape": "box", "offset_m": [-0.52, 0.35, 0.3], "size_m": [0.05, 0.7, 0.05], "color_rgba": [0.65, 0.67, 0.69, 1.0] },
+          { "shape": "box", "offset_m": [0.52, 0.35, 0.3], "size_m": [0.05, 0.7, 0.05], "color_rgba": [0.65, 0.67, 0.69, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_plastic_stool",
+      "display_name": "台式紅色塑膠圓凳 (Red Plastic Stool)",
+      "category": "small_prop",
+      "aabb_m": [0.34, 0.45, 0.34],
+      "collider": "cylinder",
+      "physics_tier": "dynamic_small_prop",
+      "interactable": true,
+      "grabbable": true,
+      "mass_kg": 1.1,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_plastic_stool.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.84, 0.16, 0.14, 1.0],
+        "roughness": 0.35,
+        "metallic": 0.0,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "cylinder", "offset_m": [0.0, 0.42, 0.0], "size_m": [0.32, 0.06, 0.32], "color_rgba": [0.86, 0.16, 0.14, 1.0] },
+          { "shape": "cylinder", "offset_m": [0.0, 0.2, 0.0], "size_m": [0.28, 0.4, 0.28], "color_rgba": [0.78, 0.13, 0.11, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_bento_box",
+      "display_name": "台式排骨便當盒 (Taiwanese Bento Box)",
+      "category": "small_prop",
+      "aabb_m": [0.22, 0.07, 0.16],
+      "collider": "box",
+      "physics_tier": "dynamic_small_prop",
+      "interactable": true,
+      "grabbable": true,
+      "mass_kg": 0.45,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_bento_box.glb"
+      },
+      "fallback": {
+        "shape": "box",
+        "base_color_rgba": [0.88, 0.72, 0.48, 1.0],
+        "roughness": 0.75,
+        "metallic": 0.0,
+        "emissive_rgba": null
+      }
+    },
+    {
+      "id": "tw_boba_cup",
+      "display_name": "珍珠奶茶手搖杯 (Bubble Tea Cup)",
+      "category": "small_prop",
+      "aabb_m": [0.09, 0.17, 0.09],
+      "collider": "cylinder",
+      "physics_tier": "dynamic_small_prop",
+      "interactable": true,
+      "grabbable": true,
+      "mass_kg": 0.55,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_boba_cup.glb"
+      },
+      "fallback": {
+        "shape": "cylinder",
+        "base_color_rgba": [0.76, 0.56, 0.36, 0.92],
+        "roughness": 0.25,
+        "metallic": 0.0,
+        "emissive_rgba": null
+      }
+    },
+    {
+      "id": "tw_interior_door",
+      "display_name": "室內木門 (Interior Wood Door)",
+      "category": "building_part",
+      "aabb_m": [0.92, 2.1, 0.06],
+      "collider": "box",
+      "physics_tier": "kinematic",
+      "interactable": true,
+      "grabbable": false,
+      "mass_kg": 28.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_interior_door.glb"
+      },
+      "fallback": {
+        "shape": "box",
+        "base_color_rgba": [0.58, 0.4, 0.24, 1.0],
+        "roughness": 0.65,
+        "metallic": 0.05,
+        "emissive_rgba": null
+      }
+    },
+    {
+      "id": "tw_desk_lamp",
+      "display_name": "書桌檯燈 (Desk Lamp)",
+      "category": "small_prop",
+      "aabb_m": [0.22, 0.48, 0.22],
+      "collider": "box",
+      "physics_tier": "dynamic_small_prop",
+      "interactable": true,
+      "grabbable": true,
+      "mass_kg": 1.6,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_desk_lamp.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.9, 0.88, 0.82, 1.0],
+        "roughness": 0.4,
+        "metallic": 0.35,
+        "emissive_rgba": [0.4, 0.34, 0.2, 1.0],
+        "sub_parts": [
+          { "shape": "cylinder", "offset_m": [0.0, 0.03, 0.0], "size_m": [0.18, 0.05, 0.18], "color_rgba": [0.25, 0.26, 0.28, 1.0] },
+          { "shape": "cylinder", "offset_m": [0.0, 0.22, 0.0], "size_m": [0.03, 0.36, 0.03], "color_rgba": [0.3, 0.32, 0.34, 1.0] },
+          { "shape": "cylinder", "offset_m": [0.0, 0.4, 0.0], "size_m": [0.2, 0.14, 0.2], "color_rgba": [0.96, 0.9, 0.72, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_bed_single",
+      "display_name": "單人床組 (Single Bed)",
+      "category": "interior_furniture",
+      "aabb_m": [1.05, 0.56, 2.0],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": true,
+      "grabbable": false,
+      "mass_kg": 48.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_bed_single.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.86, 0.88, 0.92, 1.0],
+        "roughness": 0.85,
+        "metallic": 0.0,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "box", "offset_m": [0.0, 0.16, 0.0], "size_m": [1.05, 0.32, 2.0], "color_rgba": [0.56, 0.4, 0.26, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 0.42, 0.0], "size_m": [0.98, 0.22, 1.92], "color_rgba": [0.88, 0.9, 0.94, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 0.56, -0.72], "size_m": [0.62, 0.12, 0.34], "color_rgba": [0.96, 0.96, 0.98, 1.0] }
+        ]
+      }
+    },
+    {
+      "id": "tw_sofa_2seat",
+      "display_name": "雙人布沙發 (Two-Seat Fabric Sofa)",
+      "category": "interior_furniture",
+      "aabb_m": [1.65, 0.85, 0.86],
+      "collider": "box",
+      "physics_tier": "static",
+      "interactable": true,
+      "grabbable": false,
+      "mass_kg": 42.0,
+      "cc0_source": {
+        "license": "CC0-1.0",
+        "author": "VirtualTaiwan Procedural Registry",
+        "source_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "local_path": "assets/cc0_packs/tw_sofa_2seat.glb"
+      },
+      "fallback": {
+        "shape": "composite",
+        "base_color_rgba": [0.38, 0.45, 0.52, 1.0],
+        "roughness": 0.9,
+        "metallic": 0.0,
+        "emissive_rgba": null,
+        "sub_parts": [
+          { "shape": "box", "offset_m": [0.0, 0.25, 0.0], "size_m": [1.65, 0.42, 0.84], "color_rgba": [0.38, 0.45, 0.52, 1.0] },
+          { "shape": "box", "offset_m": [0.0, 0.62, -0.32], "size_m": [1.65, 0.46, 0.2], "color_rgba": [0.34, 0.41, 0.48, 1.0] }
+        ]
+      }
+    }
+  ]
+}

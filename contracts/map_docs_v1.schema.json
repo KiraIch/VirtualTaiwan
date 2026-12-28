@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://virtual-taiwan.local/contracts/map_docs_v1.schema.json",
+  "title": "Virtual Taiwan Map Documents v1",
+  "description": "Files next to the map chunks: index.json, overview.map.json and rail_lines.json. transit.json follows transit_v1.",
+  "$defs": {
+    "index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "attribution",
+        "region",
+        "city"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "attribution": {
+          "type": "string",
+          "minLength": 1
+        },
+        "region": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "city": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "overview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "spacing_m",
+        "size",
+        "heights",
+        "counties",
+        "county_rle"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "spacing_m": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "size": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 2
+          }
+        },
+        "heights": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 4
+        },
+        "counties": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "county_rle": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "rail_lines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "lines"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "name",
+              "p",
+              "z"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "high_speed",
+                  "mainline",
+                  "metro",
+                  "light_rail",
+                  "narrow"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "p": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 4
+              },
+              "z": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 2
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

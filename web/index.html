@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <title>Virtual Taiwan 虛擬台灣</title>
+  <meta name="description" content="以 OpenStreetMap 路網與內政部 20 公尺地形資料建構的可探索台灣" />
+  <link rel="icon" href="data:," />
+  <style>
+    :root { color-scheme: dark; font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1016; color: #eef2f6; overscroll-behavior: none; }
+    /* The program shrinks the stage to render fewer pixels and scales it up again, see quality.rs. */
+    #stage { position: fixed; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; }
+    #bevy-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+    #hud-fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; }
+    #photo-overlay { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+    #photo-overlay i { position: absolute; background: rgba(255, 255, 255, .5); }
+    #photo-overlay:not([data-guide]) i { display: none; }
+    #photo-overlay canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .10; mix-blend-mode: overlay; }
+    #photo-overlay:not([data-grain]) canvas { display: none; }
+    #bigmap { position: fixed; inset: 0; display: grid; place-content: center; background: rgba(9, 14, 20, .6); pointer-events: none; }
+    #bigmap[hidden] { display: none; }
+    #bigmap-canvas { width: 86vmin; height: 86vmin; border-radius: 6px; }
+    #bigmap::after { content: "＋"; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #111; font-size: 20px; }
+    #bigmap-help { position: absolute; left: 50%; bottom: 1vmin; transform: translateX(-50%); width: max-content; max-width: 92vw; margin: 0; font-size: 13px; text-align: center; }
+    #bevy-canvas { outline: none; touch-action: none; }
+    .panel { position: fixed; white-space: pre-wrap; background: rgba(9, 14, 20, .58); border-radius: 6px; padding: 8px 11px; line-height: 1.5; pointer-events: none; text-shadow: 0 1px 2px #000; }
+    .panel[hidden] { display: none; }
+    #hud-status { top: 12px; left: 12px; font-size: 14px; max-width: min(560px, 74vw); }
+    #hud-god { top: 12px; right: 12px; font-size: 13px; color: #8dffb1; max-width: 46vw; }
+    #hud-prompt { bottom: 96px; left: 50%; transform: translateX(-50%); font-size: 16px; color: #fff3bd; }
+    #hud-photo { bottom: 40px; left: 12px; font-size: 14px; max-width: calc(100vw - 260px); }
+    #hud-menu { top: 8%; left: 50%; transform: translateX(-50%); font-size: 16px; background: rgba(9, 14, 20, .86); min-width: min(440px, 80vw); }
+    #credits { position: fixed; right: 6px; bottom: 4px; font-size: 11px; color: #d5dce3; background: rgba(9, 14, 20, .55); border-radius: 4px; padding: 2px 7px; }
+    #credits a { color: inherit; }
+    #hud-credit { display: inline; }
+    #hud-flash { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+    #loader { position: fixed; inset: 0; display: grid; place-content: center; gap: 14px; text-align: center; background: linear-gradient(#0d1822, #1b3440); padding: 24px; }
+    #loader h1 { margin: 0; font-size: clamp(26px, 6vw, 44px); font-weight: 600; }
+    #loader p { margin: 0; color: #b8c6d1; max-width: 34em; line-height: 1.6; }
+    #bar { height: 4px; background: #2c4552; border-radius: 2px; overflow: hidden; }
+    #bar div { height: 100%; width: 0; background: #7fd6b3; }
+    #touch { display: none; position: fixed; inset: auto 0 26px 0; pointer-events: none; justify-content: space-between; align-items: flex-end; padding: 0 14px; }
+    #touch button { pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; font: inherit; font-size: 14px; color: #eef2f6; background: rgba(20, 32, 42, .62); border: 1px solid rgba(255, 255, 255, .22); border-radius: 10px; min-width: 50px; min-height: 46px; }
+    #touch button.on { background: rgba(88, 170, 140, .75); }
+    .pad { display: grid; grid-template-columns: repeat(3, 54px); gap: 6px; }
+    .keys { display: grid; grid-template-columns: repeat(3, auto); gap: 6px; }
+    #minimap { position: fixed; right: 12px; bottom: 30px; width: 200px; height: 200px; overflow: hidden; border: 2px solid rgba(243, 245, 250, .85); border-radius: 6px; background: rgba(153, 163, 168, .85); pointer-events: none; }
+    /* In a narrow window the map moves above the instruments: same rule as bottom_px in minimap_ui.rs. */
+    #minimap.cockpit { bottom: max(30px, min(28vh, calc((464px + 44vh - 100vw) * 100))); }
+    #minimap[hidden] { display: none; }
+    #minimap-canvas { position: absolute; left: 0; top: 0; }
+    #minimap-arrow { position: absolute; left: 89px; top: 89px; width: 22px; height: 22px; }
+    #minimap b { position: absolute; top: 2px; left: 94px; font-size: 12px; line-height: 1.2; color: #bf1f1a; background: rgba(255, 255, 255, .72); }
+    @media (pointer: coarse) { #touch { display: flex; } #hud-status { font-size: 12px; max-width: 54vw; } #minimap, #minimap.cockpit { top: 12px; bottom: auto; zoom: .68; } }
+  </style>
+</head>
+<body>
+  <div id="stage"><canvas id="bevy-canvas" tabindex="0" aria-label="Virtual Taiwan 3D 場景"></canvas></div>
+  <div id="photo-overlay"><i></i><i></i><i></i><i></i><canvas id="grain" width="512" height="512"></canvas></div>
+  <div id="hud-fade"></div>
+  <div id="hud-status" class="panel" hidden></div>
+  <div id="hud-god" class="panel" hidden></div>
+  <div id="hud-prompt" class="panel" hidden></div>
+  <div id="hud-photo" class="panel" hidden></div>
+  <div id="hud-menu" class="panel" hidden></div>
+  <div id="credits"><span id="hud-credit">© OpenStreetMap contributors (ODbL)</span>
+    <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">授權</a></div>
+  <div id="minimap" role="img" aria-label="周邊小地圖" hidden>
+    <canvas id="minimap-canvas" width="300" height="300"></canvas>
+    <svg id="minimap-arrow" viewBox="-11 -11 22 22"><path d="M0-10 6 8 0 4.5-6 8Z" fill="#e2342c" stroke="#fff" stroke-width="1.6"/></svg><b>北</b>
+  </div>
+  <div id="bigmap" role="img" aria-label="全螢幕地圖" hidden><canvas id="bigmap-canvas" width="640" height="640"></canvas><p id="bigmap-help"></p></div>
+  <div id="touch">
+    <div class="pad">
+      <button data-key="KeyQ">左轉</button><button data-key="KeyW">前進</button><button data-key="KeyE">右轉</button>
+      <button data-key="KeyA">左</button><button data-key="KeyS">後退</button><button data-key="KeyD">右</button>
+    </div>
+    <div class="keys">
+      <button data-key="KeyN">旅行</button><button data-key="ArrowUp">上</button><button data-key="Tab">載具</button>
+      <button data-key="Enter">前往</button><button data-key="ArrowDown">下</button><button data-key="KeyB">上下車</button>
+      <button data-key="PageUp">升高</button><button data-key="PageDown">降低</button><button data-key="KeyV">視角</button>
+      <button data-key="KeyJ">地圖</button><button data-key="KeyX">靜音</button><button data-key="KeyO">畫質</button>
+      <button data-key="KeyI">大地圖</button><button data-key="ArrowLeft">◀</button><button data-key="ArrowRight">▶</button>
+    </div>
+  </div>
+  <div id="hud-flash"></div>
+  <div id="loader">
+    <h1>虛擬台灣</h1>
+    <p id="message">正在下載程式</p>
+    <div id="bar"><div></div></div>
+    <p>W A S D 移動，滑鼠拖曳轉頭，N 開啟全台旅行選單，J 切換小地圖，I 大地圖與導航，Tab 切換載具，O 畫質設定，X 靜音。也可以使用手把。</p>
+  </div>
+
+  <script type="module">
+    // All paths are relative to this page so the site works under any sub-path.
+    const BUILD = "__BUILD_ID__";
+    const message = document.getElementById("message");
+    const bar = document.querySelector("#bar div");
+    const canvas = document.getElementById("bevy-canvas");
+    const fail = (text) => { message.textContent = text; document.getElementById("bar").hidden = true; };
+
+    async function fetchWasm(url) {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+      const total = Number(response.headers.get("content-length")) || 0;
+      const reader = response.body.getReader();
+      const parts = [];
+      let received = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        received += value.length;
+        if (total) bar.style.width = `${Math.min(100, (received / total) * 100)}%`;
+        message.textContent = `正在下載程式 ${(received / 1048576).toFixed(1)} MB`;
+      }
+      const blob = new Blob(parts);
+      const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+      // Some hosts already decode .gz files on the way.
+      if (head[0] !== 0x1f || head[1] !== 0x8b) return blob.arrayBuffer();
+      return new Response(blob.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+    }
+
+    async function main() {
+      if (!navigator.gpu || !(await navigator.gpu.requestAdapter().catch(() => null))) {
+        fail("這個瀏覽器或裝置沒有可用的 WebGPU。請改用新版 Chrome、Edge、Safari 26 或 Firefox。");
+        return;
+      }
+      const [{ default: init }, bytes] = await Promise.all([
+        import(`./tw_render.js?v=${BUILD}`),
+        fetchWasm(`./tw_render_bg.wasm.gz?v=${BUILD}`),
+      ]);
+      message.textContent = "正在啟動";
+      canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+      window.addEventListener("pointerdown", () => canvas.focus());
+      const started = new MutationObserver(() => {
+        if (!document.getElementById("hud-status").hidden) {
+          document.getElementById("loader").remove();
+          started.disconnect();
+          canvas.focus();
+        }
+      });
+      started.observe(document.getElementById("hud-status"), { attributes: true, childList: true });
+      try {
+        await init({ module_or_path: bytes });
+      } catch (e) {
+        // winit leaves its start function by throwing; that is not an error.
+        if (!String(e).includes("Using exceptions for control flow")) throw e;
+      }
+    }
+
+    // Browsers only allow sound after a click, a touch or a key press. The program picks the context up from here.
+    const wakeAudio = () => {
+      const Context = window.AudioContext ?? window.webkitAudioContext;
+      if (!Context) return;
+      window.vtAudio ??= new Context();
+      if (window.vtAudio.state === "suspended" && !document.hidden) window.vtAudio.resume().catch(() => {});
+    };
+    for (const type of ["pointerup", "touchend", "keydown"]) window.addEventListener(type, wakeAudio, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", () => {
+      if (!window.vtAudio) return;
+      (document.hidden ? window.vtAudio.suspend() : window.vtAudio.resume()).catch(() => {});
+    });
+
+    // Pictures of the photo mode, called by the program with the pixels as RGBA bytes. The shutter key is the user's
+    // own action, which is what browsers want to see before a download.
+    window.vtSavePhoto = (name, width, height, bytes) => {
+      const paper = document.createElement("canvas");
+      [paper.width, paper.height] = [width, height];
+      const pixels = new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      // The renderer keeps other things than opacity in the alpha channel.
+      for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
+      paper.getContext("2d").putImageData(new ImageData(pixels, width, height), 0, 0);
+      paper.toBlob((blob) => {
+        if (!blob) return console.error("The photo could not be encoded.");
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      }, "image/png");
+    };
+
+    // Touch buttons act as keyboard keys.
+    const names = { Tab: "Tab", Enter: "Enter", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown", PageUp: "PageUp", PageDown: "PageDown", ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight" };
+    for (const b of document.querySelectorAll("#touch button")) {
+      const code = b.dataset.key;
+      const key = names[code] ?? code.slice(3).toLowerCase();
+      const send = (type) => canvas.dispatchEvent(new KeyboardEvent(type, { code, key, bubbles: true, cancelable: true }));
+      b.addEventListener("pointerdown", (e) => { e.preventDefault(); b.setPointerCapture(e.pointerId); b.classList.add("on"); send("keydown"); });
+      for (const end of ["pointerup", "pointercancel"]) {
+        b.addEventListener(end, () => { b.classList.remove("on"); send("keyup"); });
+      }
+    }
+
+    main().catch((e) => { console.error(e); fail(`啟動失敗：${e.message ?? e}`); });
+  </script>
+</body>
+</html>
